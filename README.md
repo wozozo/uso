@@ -70,7 +70,7 @@ make install
 |---|---|
 | Shift+← / Ctrl+I | 選択文節の末尾を読み1文字分縮める |
 | Shift+→ / Ctrl+W / Ctrl+O | 次の文節から読み1文字分取り込む |
-| ← / → | 前 / 次の文節を選択（Ctrl+F / Ctrl+B でも移動） |
+| ← / →、Shift+Tab / Tab | 前 / 次の文節を選択（Ctrl+F / Ctrl+B でも移動） |
 | Ctrl+Shift+R / Option+Shift+R / かな2回 | ひらがなモードで確定済みの日本語を再変換 |
 
 `kyouhatenki` → Space → ← と押すと、「今日／は／天気」の「今日」に太い下線が付きます。Shift+→ で「今日は」に伸ばし、Shift+← で「今日」に戻せます。Enterで全体を確定します。

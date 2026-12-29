@@ -237,8 +237,8 @@ final class InputController: IMKInputController, @unchecked Sendable {
         switch (modifiers, code) {
         case (.shift, kVK_LeftArrow), (.control, kVK_ANSI_I): return .shrink
         case (.shift, kVK_RightArrow), (.control, kVK_ANSI_W), (.control, kVK_ANSI_O): return .expand
-        case ([], kVK_LeftArrow), (.control, kVK_ANSI_F): return .previous
-        case ([], kVK_RightArrow), (.control, kVK_ANSI_B): return .next
+        case ([], kVK_LeftArrow), (.shift, kVK_Tab), (.control, kVK_ANSI_F): return .previous
+        case ([], kVK_RightArrow), ([], kVK_Tab), (.control, kVK_ANSI_B): return .next
         default: return nil
         }
     }

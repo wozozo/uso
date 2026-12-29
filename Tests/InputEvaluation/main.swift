@@ -252,6 +252,10 @@ func summarize(_ data: [String: [Double]]) {
     precondition(controller.focusLength > length)
     key(123, "", .shift)
     precondition(controller.focusLength == length)
+    key(48, "\t")
+    precondition(controller.focusLength == 1 && client.view.hasMarkedText())
+    key(48, "\u{19}", .shift)
+    precondition(controller.focusLength == length && client.view.string.hasSuffix("今日は天気"))
     key(36)
     let other = Client()
     for deactivate in [false, true] {
