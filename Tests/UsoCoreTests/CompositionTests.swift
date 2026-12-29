@@ -138,6 +138,16 @@ func kana(keys: String, expected: String) throws {
     #expect(input.marked == "変換ウインドウ")
     input.convert { (try? engine.convert($0)) ?? [] }
     #expect(input.commit() == "変換ウインドウ")
+    for (keys, expected) in [("6madezenbujissoushite", "6まで全部実装して"),
+                             ("APIwojissousuru", "APIを実装する"),
+                             ("kyou#tenkid", "今日#天気d")] {
+        engine.resetLive()
+        input.append(keys)
+        let reading = try #require(input.liveReading)
+        let result = try #require(engine.convert(reading, live: true, limit: 12).first)
+        input.preview(result, revision: input.revision)
+        #expect(input.commit() == expected)
+    }
 }
 
 @Test func inputModeRegistration() throws {
@@ -190,6 +200,7 @@ func kana(keys: String, expected: String) throws {
     input.convert { _ in ["今日"] }
     input.switchMode(ascii: true)
     input.append("GitHub!")
+    #expect(input.liveReading == nil)
     input.switchMode(ascii: false)
     input.append("wotukau")
     input.convert { _ in ["を使う"] }
@@ -212,6 +223,20 @@ func kana(keys: String, expected: String) throws {
     input.append("kyouha")
     input.preview("今日は", revision: current)
     #expect(input.marked == "きょうは")
+    input.append("tenkisy")
+    #expect(input.liveReading == "きょうはてんき")
+    input.preview("今日は天気", revision: input.revision)
+    #expect(input.marked == "今日は天気sy")
+    input.append("a")
+    #expect(input.marked == "今日は天気しゃ")
+    input.clear()
+    input.append("niho")
+    input.preview("仁保", revision: input.revision)
+    input.append("n")
+    #expect(input.liveReading == nil)
+    #expect(input.commit() == "にほん")
+    input.append("123#API")
+    #expect(input.liveReading == nil)
 }
 
 @Test func typoProtection() throws {

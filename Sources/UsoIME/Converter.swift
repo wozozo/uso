@@ -73,7 +73,28 @@ final class Converter: @unchecked Sendable {
         }
         let split = remaining != reading
         let left = split ? context + prefix : context
-        let words = (try? engine?.convert(remaining, context: left, live: live, limit: limit)) ?? []
+        var words = (try? engine?.convert(remaining, context: left, live: live, limit: limit)) ?? []
+        if live, remaining.contains(where: \.isASCII) {
+            let literal = remaining.filter(\.isASCII)
+            // A kana span may legitimately produce ASCII (e.g. APIをぎっとはぶ → APIをGitHub).
+            let surfaces = [liveTerms, nativeWords].flatMap { table in
+                table.compactMap { key, value -> String? in
+                    guard value.contains(where: \.isASCII), !key.contains(where: \.isASCII),
+                          remaining.contains(key) else { return nil }
+                    return value
+                }
+            }.sorted { $0.count > $1.count }
+            words.removeAll { word in
+                if word.filter(\.isASCII) == literal { return false }
+                var rest = word
+                for surface in surfaces {
+                    guard let range = rest.range(of: surface) else { continue }
+                    rest.removeSubrange(range)
+                    if rest.filter(\.isASCII) == literal { return false }
+                }
+                return true
+            }
+        }
         if split {
             let promoted = words.map { prefix + $0 }
             if live { return promoted }

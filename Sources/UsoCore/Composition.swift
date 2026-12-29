@@ -17,7 +17,22 @@ package struct Romaji {
     }
 
     func render(_ raw: String, final: Bool) -> String {
-        var keys = raw.lowercased()[...]
+        // Keep acronyms such as API intact, but allow an initial capital in Kyou.
+        guard raw.utf8.contains(where: { (65...90).contains($0) }) else {
+            return renderKana(raw, final: final)
+        }
+        var start = raw.startIndex
+        var result = ""
+        for range in raw.ranges(of: /[A-Z]{2,}/) {
+            result += renderKana(String(raw[start..<range.lowerBound]).lowercased(), final: true)
+            result += raw[range]
+            start = range.upperBound
+        }
+        return result + renderKana(String(raw[start...]).lowercased(), final: final)
+    }
+
+    private func renderKana(_ raw: String, final: Bool) -> String {
+        var keys = raw[...]
         var text = ""
         while let first = keys.first {
             let next = keys.dropFirst().first
@@ -172,8 +187,14 @@ package struct Composition {
     private var activeText: String { manual ?? candidates[index] }
     package var liveReading: String? {
         guard !ascii, !hasManualForm, !converting, !raw.isEmpty else { return nil }
-        let text = romaji.render(raw, final: false)
-        guard text.count >= 2, !text.contains(where: { $0.isASCII }) else { return nil }
+        var text = romaji.render(raw, final: false)
+        // A pending n becomes ん on commit, so the preceding reading alone is unsafe.
+        guard text.last != "n" else { return nil }
+        // current(final:) appends the unfinished romaji to the converted prefix.
+        while let last = text.last, last.isASCII && last.isLowercase { text.removeLast() }
+        guard text.count >= 2, text.contains(where: { ("ぁ"..."ゖ").contains($0) }) else { return nil }
+        // Keep known typos on the opt-in correction path.
+        if text.contains(where: { $0.isASCII && $0.isLowercase }), correction != nil { return nil }
         return text
     }
 
@@ -238,8 +259,10 @@ package struct Composition {
 
     package mutating func append(_ text: String) {
         revision += 1
-        if corrected { live = nil }
         raw += text
+        if corrected || text.last == "n" || text.last == "N" {
+            live = nil
+        }
     }
 
     package mutating func apply(_ form: Form) {
