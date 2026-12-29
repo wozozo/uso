@@ -148,9 +148,10 @@ func kana(keys: String, expected: String) throws {
     input.append("ixgi")
     #expect(input.repair(engine: engine, preference: { _ in 0 })?.reading == "このへんいかいぎ")
     input.clear()
-    for (left, expected) in [("服を", "着る"), ("髪を", "切る")] {
+    for (left, reading, expected) in [("服を", "きる", "着る"), ("髪を", "きる", "切る"),
+                                      ("田中", "まなぶ", "学"), ("山田", "まもる", "守")] {
         engine.resetLive()
-        #expect(try engine.convert("きる", context: left, live: true).first == expected)
+        #expect(try engine.convert(reading, context: left, live: true, limit: 12).first == expected)
     }
     engine.resetLive()
     for (keys, expected) in ["denwawokkeru": "でんわをかける", "ashitanokaixgi": "あしたのかいぎ",
@@ -178,6 +179,10 @@ func kana(keys: String, expected: String) throws {
     input.clear()
     #expect(engine.setWords(["うそてすと": "Uso試験"]) == 1)
     #expect(try engine.convert("うそてすとをつかう", live: true).first == "Uso試験を使う")
+    engine.setWords(["ぷろんぷと": "PROMPT"])
+    #expect(try engine.convert("IMEつくるぷろんぷと", live: true).first == "IME作るPROMPT")
+    engine.setWords(["ぷろんぷと": "PROMPT", "つくる": "作"])
+    #expect(try engine.convert("IMEつくるぷろんぷと").first == "IME作PROMPT")
     #expect(engine.setWords([:]) == 0)
     #expect(try !engine.convert("うそてすとをつかう", live: true).contains("Uso試験を使う"))
     input.append("kyouhatenki")
@@ -211,6 +216,20 @@ func kana(keys: String, expected: String) throws {
     #expect(input.commit() == "変換ウインドウ")
     for (keys, expected) in [("6madezenbujissoushite", "6まで全部実装して"),
                              ("APIwojissousuru", "APIを実装する"),
+                             ("IMEtsukurupuronputo", "IME作るプロンプト"),
+                             ("ＩＭＥtsukurupuronputo", "IME作るプロンプト"),
+                             ("IMEtsukuripuronputo", "IME作りプロンプト"),
+                             ("APImiru", "API見る"), ("AImanabu", "AI学ぶ"),
+                             ("AIyomitu-ru", "AI読みツール"), ("IMEkaki", "IME書き"),
+                             ("watashihaIMEtsukurupuronputo", "私はIME作るプロンプト"),
+                             ("aiemui-tsukurupuronputo", "IME作るプロンプト"),
+                             ("IMEuketsuke", "IME受付"), ("mousikomi", "申込"), ("mitumorisyo", "見積書"),
+                             ("IMEaikotoba", "IME合言葉"), ("VIPmassyoumenn", "VIP真正面"),
+                             ("PDFuchiawase", "PDF打合せ"), ("dai3maki", "第3巻"),
+                             ("tsukurugamenn", "作る画面"), ("watashihatsukurugamenn", "私は作る画面"),
+                             ("AIhanashi", "AI話"), ("tanakamanabu", "田中学"),
+                             ("AImanabusann", "AI学さん"), ("2026iki", "2026生"),
+                             ("IMEsakupuronputo", "IME作プロンプト"),
                              ("kyou#tenkid", "今日#天気d")] {
         engine.resetLive()
         input.append(keys)
@@ -326,10 +345,23 @@ func kana(keys: String, expected: String) throws {
     input.append("a")
     #expect(input.marked == "今日は天気しゃ")
     input.clear()
+    input.append("kyou")
+    input.preview("今日", revision: input.revision)
+    input.append("n")
+    #expect(input.marked == "今日n")
+    input.append("o")
+    #expect(input.marked == "今日の")
+    #expect(input.commit() == "今日の")
     input.append("niho")
     input.preview("仁保", revision: input.revision)
     input.append("n")
+    #expect(input.marked == "仁保n")
     #expect(input.liveReading == nil)
+    for (keys, expected) in [("n", "にほん"), ("'", "にほん"), ("de", "にほんで"), (".", "にほん。")] {
+        var continued = input
+        for key in keys { continued.append(String(key)) }
+        #expect(continued.commit() == expected)
+    }
     #expect(input.commit() == "にほん")
     input.append("123#API")
     #expect(input.liveReading == nil)

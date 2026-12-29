@@ -259,7 +259,7 @@ package struct Composition: Sendable {
     package var liveReading: String? {
         guard !ascii, !hasManualForm, !converting, !raw.isEmpty else { return nil }
         var text = romaji.render(readingKeys, final: false, acronyms: acronyms)
-        // A pending n becomes ん on commit, so the preceding reading alone is unsafe.
+        // Keep the existing preview until the next key resolves n.
         guard text.last != "n" else { return nil }
         // current(final:) appends the unfinished romaji to the converted prefix.
         while let last = text.last, last.isASCII && last.isLowercase { text.removeLast() }
@@ -289,7 +289,14 @@ package struct Composition: Sendable {
         if ascii { return raw }
         let kana = romaji.render(readingKeys, final: final, acronyms: acronyms)
         if let live, kana.hasPrefix(live.reading) {
-            return live.text + kana.dropFirst(live.reading.count)
+            let suffix = kana.dropFirst(live.reading.count)
+            // Keep the preview while typing, but don't commit 仁保ん or 仁保んで.
+            if final, !live.corrected {
+                if suffix.first == "ん" { return kana }
+                if suffix.last == "ん",
+                   romaji.render(readingKeys, final: false, acronyms: acronyms).last == "n" { return kana }
+            }
+            return live.text + suffix
         }
         return kana
     }
@@ -332,9 +339,7 @@ package struct Composition: Sendable {
     package mutating func append(_ text: String) {
         revision += 1
         raw += text
-        if corrected || text.last == "n" || text.last == "N" {
-            live = nil
-        }
+        if corrected { live = nil }
     }
 
     package mutating func apply(_ form: Form) {

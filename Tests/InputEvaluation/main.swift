@@ -170,15 +170,17 @@ func summarize(_ data: [String: [Double]]) {
     key(36)
     client.view.string = ""
     for preview in [false, true] {
-        typeKeys("konohennikuka")
-        if preview {
-            await controller.previewTask?.value
-            precondition(client.view.string == "この辺行くか")
+        for (keys, expected) in [("konohennikuka", "この辺行くか"), ("IMEtsukurupuronputo", "IME作るプロンプト")] {
+            typeKeys(keys)
+            if preview {
+                await controller.previewTask?.value
+                precondition(client.view.string == expected)
+            }
+            key(49, " ")
+            precondition(controller.choices.first == expected)
+            key(36)
+            client.view.string = ""
         }
-        key(49, " ")
-        precondition(controller.choices.first == "この辺行くか")
-        key(36)
-        client.view.string = ""
     }
     for (keys, original, alternate) in [("kinnenn", "近年", "禁煙"), ("sennen", "千年", "千円"),
                                         ("kinnen", "近年", "禁煙"), ("kannen", "観念", "肝炎"),

@@ -8,6 +8,7 @@ package struct Failure: Error, CustomStringConvertible {
 
 package final class Mitsume {
     private let runtime: OpaquePointer
+    private var userWords: [String: String] = [:]
 
     package init(path: String) throws {
         let handle = path.withCString { directory in
@@ -38,6 +39,12 @@ package final class Mitsume {
         let items = UnsafeBufferPointer(start: list.items, count: list.count)
         var words = items.map { String(cString: $0.text) }
         guard let top = items.first else { return ([], -.infinity) }
+        if let index = words.indices.prefix(12).dropFirst().first(where: {
+            (!top.user || items[$0].user) && restoresOkurigana(words[$0], to: words[0], reading: reading)
+        }) {
+            words.insert(words.remove(at: index), at: 0)
+            return (words, top.score)
+        }
         // Near ties sometimes drop okurigana. Prefer the same stem with a fuller
         // kana ending only when that ending occurs verbatim in the reading.
         if words.count > 1, top.score - items[1].score <= 0.5, words[1].count > words[0].count {
@@ -50,6 +57,79 @@ package final class Mitsume {
             }
         }
         return (words, top.score)
+    }
+
+    // The dictionary also lists bare kanji for inflected readings (つくる → 作).
+    // Only promote an existing candidate that differs by the kana after that kanji.
+    private func restoresOkurigana(_ candidate: String, to text: String, reading: String) -> Bool {
+        let added = candidate.count - text.count
+        guard added > 0 else { return false }
+        let common = text.commonPrefix(with: candidate)
+        guard let kanji = common.last, ("一"..."龯").contains(kanji) else { return false }
+        let rest = candidate.dropFirst(common.count)
+        let ending = rest.prefix(added)
+        let prefix = common.dropLast()
+        let suffix = text.dropFirst(common.count)
+        // Outside a Latin prefix, require a following noun rather than
+        // reinterpreting names (田中 + 学) or counters (第3巻) as verbs.
+        let latin = prefix.last.map { $0.isASCII && $0.isLetter } ?? false
+        let noun = suffix.first.map { ("一"..."龯").contains($0) } ?? false
+        let particle = prefix.last.map { "はがをにでとも".contains($0) } ?? false
+        guard latin || (noun && ending.last == "る" && (prefix.isEmpty || particle)),
+              ending.allSatisfy({ ("ぁ"..."ゖ").contains($0) }), rest.dropFirst(added) == suffix,
+              !["さん", "様", "君", "氏", "ちゃん", "です"].contains(where: { suffix.hasPrefix($0) }),
+              let tail = readingTail(reading, after: prefix) else { return false }
+        let stem = String(kanji)
+        let word = stem + ending
+        for range in tail.prefix(4 + added).ranges(of: String(ending)) {
+            let key = String(tail[..<range.upperBound])
+            let entries = lookup(key)
+            // Keep common short forms such as 話 and 光.
+            guard entries.prefix(4).contains(word), !entries.prefix(4).contains(stem),
+                  entries.contains(stem) else { continue }
+            if userWords[key] == stem { return false }
+            // Check longer compounds (合言葉, 打合せ) as well as the noun
+            // after the verb (作る + 画面).
+            if noun {
+                let compound = stem + suffix
+                let following = tail[range.upperBound...]
+                var standalone = false
+                for end in following.indices.prefix(12) {
+                    let longer = lookup(String(tail[...end]))
+                    if longer.contains(where: { $0.count > 1 && compound.hasPrefix($0) }) { return false }
+                    if !standalone {
+                        standalone = lookup(String(following[...end])).prefix(4).contains { suffix.hasPrefix($0) }
+                    }
+                }
+                return standalone
+            }
+            return true
+        }
+        return false
+    }
+
+    private func readingTail(_ reading: String, after prefix: Substring) -> Substring? {
+        if prefix.isEmpty { return reading[...] }
+        if let match = reading.range(of: prefix, options: [.anchored, .widthInsensitive]) {
+            return reading[match.upperBound...]
+        }
+        if let particle = prefix.last, !particle.isASCII {
+            guard let end = reading.indices.first(where: {
+                reading[$0] == particle && lookup(String(reading[..<$0])).contains(String(prefix.dropLast()))
+            }) else { return nil }
+            return reading[reading.index(after: end)...]
+        }
+        // Match the same ASCII boundary after converted kana (わたしはIME → 私はIME).
+        let ascii = prefix.filter(\.isASCII)
+        if let boundary = reading.indices.lazy.filter({ reading[$0].isASCII }).prefix(ascii.count).last,
+           reading[...boundary].filter(\.isASCII) == ascii {
+            return reading[reading.index(after: boundary)...]
+        }
+        // The acronym itself may be a dictionary expansion (あいえむいー → IME).
+        guard prefix == ascii, let end = reading.indices.prefix(ascii.count * 4 + 1).first(where: {
+            lookup(String(reading[..<$0])).contains(ascii)
+        }) else { return nil }
+        return reading[end...]
     }
 
     package struct Result: Sendable {
@@ -96,7 +176,9 @@ package final class Mitsume {
     @discardableResult
     package func setWords(_ words: [String: String]) -> Int {
         guard let data = try? JSONEncoder().encode(words) else { return -1 }
-        return Int(uso_set_words(runtime, String(decoding: data, as: UTF8.self)))
+        let count = Int(uso_set_words(runtime, String(decoding: data, as: UTF8.self)))
+        if count >= 0 { userWords = words }
+        return count
     }
 
     package final class Edit {
