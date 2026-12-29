@@ -11,7 +11,13 @@ package struct Preferences: Codable, Sendable, Equatable {
     }
 
     package var live = true
-    package var delay = 45
+    package var delay = 120
+    // Older property lists have no entry for the second pass.
+    private var nagamochi: Bool?
+    package var contextSuggestions: Bool {
+        get { nagamochi ?? true }
+        set { nagamochi = newValue }
+    }
     package var suggestions = true
     package var learning = false
     package var automatic = false

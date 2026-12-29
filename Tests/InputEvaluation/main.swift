@@ -93,14 +93,14 @@ Preferences().save()
     precondition(controller.handle(event, client: target) == !secure)
 }
 
-// | switches to literal input, / returns to kana, < deletes one keystroke.
+// | switches to literal input, / returns to kana, < deletes one input character.
 let samples = [
     ("short","kyou","今日"), ("short","henkann","変換"),
     ("long","kyouhaiitenkinanodekouenwosanposhimasu","今日はいい天気なので公園を散歩します"),
     ("long","ashitanokaigideshiryouwohaifushimasu","明日の会議で資料を配布します"),
     ("tech","gittohabu","GitHub"), ("tech","ko-dekkusuderebyu-suru","Codexでレビューする"),
     ("mixed","APIwojissousuru","APIを実装する"), ("mixed","6madezenbujissoushite","6まで全部実装して"),
-    ("mixed","kyou|GitHub/wotukau","きょうGitHubを使う"), ("delete","henkanx<nn<","変換"),
+    ("mixed","kyou|GitHub/wotukau","きょうGitHubを使う"), ("delete","henkannka<","変換"),
     ("typo","hensyuusru","編集する"), ("typo","arigtaougozaimasu","ありがとうございます"),
     ("typo","denwawokkeru","電話をかける"), ("typo","ashitanokaixgi","明日の会議"),
     ("typo","tenkiwosgiraberu","天気を調べる"), ("typo","syrouiwoyomu","書類を読む"),
@@ -138,6 +138,28 @@ func summarize(_ data: [String: [Double]]) {
 #if !BASELINE
 @MainActor func compatibility() async {
     client.view.string = ""
+    if medium == nil {
+        var settings = Preferences()
+        for (enabled, wait) in [(true, false), (false, true), (true, true)] {
+            settings.contextSuggestions = enabled
+            settings.save()
+            typeKeys("wakajinishitatame,atowotsuida")
+            if wait { await controller.previewTask?.value }
+            let preview = client.view.string
+            key(49, " ")
+            await controller.previewTask?.value
+            precondition(!wait || controller.choices.first == preview)
+            precondition((controller.choices[1] == "若死にしたため、跡を継いだ") == (enabled && wait))
+            key(36)
+            client.view.string = ""
+        }
+        Preferences().save()
+    }
+    typeKeys("kaka")
+    key(51)
+    precondition(client.view.string == "か")
+    key(4, "", .control)
+    precondition(client.view.string.isEmpty && !client.view.hasMarkedText())
     // Space while a multi-reading comparison is still in flight must join it.
     trace.times = [:]
     typeKeys("kinnennnosennenn")
@@ -357,6 +379,75 @@ func summarize(_ data: [String: [Double]]) {
 
 Task { @MainActor in
     #if !BASELINE
+    if CommandLine.arguments.contains("--delays") {
+        for delay in [45, 120, 200] {
+            var settings = Preferences()
+            settings.delay = delay
+            settings.contextSuggestions = false
+            settings.save()
+            var during = 0, stops = [Double](), correct = 0, total = 0
+            for (_, text, expected) in [samples[0], samples[2], samples[3], ("nn","konohennikuka","この辺行くか")] {
+                client.view.string = ""
+                for (i, c) in text.enumerated() {
+                    let start = now()
+                    key(0, String(c))
+                    let before = client.changes
+                    if i + 1 < text.count {
+                        try? await Task.sleep(for: .milliseconds(100))
+                        during += client.changes - before
+                    } else {
+                        await controller.previewTask?.value
+                        stops.append(now() - start)
+                        if client.view.string == expected { correct += 1 }
+                    }
+                    total += 1
+                }
+                key(36)
+            }
+            print(delay, total, during, stops, correct)
+        }
+        Preferences().save()
+        exit(0)
+    }
+    if CommandLine.arguments.contains("--kana") {
+        while let line = readLine() {
+            let fields = line.components(separatedBy: "\t")
+            converter.reset()
+            var words = converter.candidates(fields[1], context: fields[0])
+            if CommandLine.arguments.contains("--context") {
+                let suggestion = await Nagamochi.suggest(fields[1], context: fields[0])
+                Nagamochi.promote(suggestion, in: &words)
+            }
+            print(String(decoding: try! JSONEncoder().encode(Array(words.prefix(32))), as: UTF8.self))
+        }
+        exit(0)
+    }
+    if CommandLine.arguments.contains("--compare") {
+        let extra = [
+            ("nn","konohennikuka","この辺行くか"), ("nn","konohennikuru","この辺に来る"),
+            ("nn","konohennikukaminnadeanna","この辺行くかみんなであんな"),
+            ("nn","kinnen","近年"), ("nn","kannen","観念"), ("nn","kennin","兼任"),
+            ("nn","tennin","転任"), ("nn","kenninsuru","兼任する"), ("nn","zennin","善人"),
+            ("nn","konnichiha","こんにちは"), ("nn","ninniku","ニンニク"), ("nn","rennai","恋愛"),
+            ("phrase","kinnennohoudou","近年の報道"), ("phrase","kinnenseki","禁煙席"),
+            ("phrase","kenninnosensei","兼任の先生"), ("phrase","kurumawokenninsuru","車を牽引する"),
+            ("phrase","tenningasukunai","店員が少ない"), ("phrase","shitenhetenninsuru","支店へ転任する")
+        ]
+        for (kind, keys, expected) in samples + extra where !keys.contains("|") && !keys.contains("<") {
+            let input = prepare(keys)
+            let context = client.view.string
+            typeKeys(input)
+            await controller.previewTask?.value
+            let begin = now()
+            key(49, " ")
+            let elapsed = now() - begin
+            let row: [String: Any] = ["kind": kind, "keys": input, "context": context, "expected": expected,
+                                      "reading": controller.evaluationReading, "uso": Array(controller.choices.prefix(32)), "space": elapsed]
+            print(String(decoding: try! JSONSerialization.data(withJSONObject: row), as: UTF8.self))
+            key(36)
+        }
+        exit(0)
+    }
     if CommandLine.arguments.contains("--check") {
         if medium != nil { await checkRefinement() }
         await compatibility()

@@ -1,8 +1,10 @@
 import Foundation
 
 package struct Romaji: Sendable {
+    private static let doubledConsonants = "bcdfghjklmpqrstvwxyz"
     private let table: [String: String]
     private let longest: Int
+    private let spellings: [Character: String]
 
     package init(url: URL) throws {
         var entries = [String: String]()
@@ -14,6 +16,15 @@ package struct Romaji: Sendable {
         guard let length = entries.keys.map(\.count).max() else { throw Failure("Empty romaji table") }
         longest = length
         table = entries
+        var reverse = [Character: String]()
+        // Prefer an unambiguous alphabetic spelling for reconstructed kana.
+        // nn can merge with the next vowel, and n' disables typo suggestions.
+        for (keys, kana) in entries where kana.count == 1 && keys != "nn" && keys.allSatisfy(\.isLetter) {
+            let character = kana[kana.startIndex]
+            if let old = reverse[character], (old.count, old) <= (keys.count, keys) { continue }
+            reverse[character] = keys
+        }
+        spellings = reverse
     }
 
     func render(_ raw: String, final: Bool) -> String {
@@ -49,12 +60,43 @@ package struct Romaji: Sendable {
         return String(keys)
     }
 
+    // Keep the original spelling wherever possible. The last kana can share
+    // keys with its neighbour (kya → きゃ) or depend on lookahead (gakk → がっk).
+    func deletingLast(_ raw: String, forced: Set<Int>, final: Bool) -> (String, Set<Int>) {
+        let target = render(disambiguate(raw, at: forced), final: final).dropLast()
+        var keys = raw
+        while !keys.isEmpty {
+            keys.removeLast()
+            let offsets = forced.filter { $0 + 3 <= keys.count }
+            let prefix = render(disambiguate(keys, at: offsets), final: final)
+            guard target.hasPrefix(prefix) else {
+                // Each shorter run of doubled consonants ends in the same
+                // pending letter. Skip those retries on key repeat.
+                if let last = keys.last, last == prefix.last, Self.doubledConsonants.contains(last) {
+                    while keys.dropLast().last == last { keys.removeLast() }
+                }
+                continue
+            }
+            if target == prefix { return (keys, offsets) }
+            // Re-encode only the part that no longer has a complete spelling.
+            let suffix = target.dropFirst(prefix.count)
+            let repaired = keys + suffix.map { spellings[$0] ?? String($0) }.joined()
+            // A pending consonant may absorb the new spelling. In that case
+            // keep the kana literal, as for text reopened for reconversion.
+            if render(disambiguate(repaired, at: offsets), final: final) == target {
+                return (repaired, offsets)
+            }
+            return (keys + suffix, offsets)
+        }
+        return ("", [])
+    }
+
     private func renderKana(_ raw: String, final: Bool) -> String {
         var keys = raw[...]
         var text = ""
         while let first = keys.first {
             let next = keys.dropFirst().first
-            if first == next && "bcdfghjklmpqrstvwxyz".contains(first) {
+            if first == next && Self.doubledConsonants.contains(first) {
                 text += "っ"
                 keys.removeFirst()
                 continue
@@ -445,16 +487,18 @@ package struct Composition: Sendable {
         revision += 1
         live = nil
         if raw.isEmpty, let previous = segments.popLast() {
-            var keys = previous.raw
-            keys.removeLast()
+            let (keys, offsets) = previous.ascii ? (String(previous.raw.dropLast()), Set<Int>()) :
+                romaji.deletingLast(previous.raw, forced: previous.forced, final: true)
             if !keys.isEmpty {
-                let offsets = previous.forced.filter { $0 + 3 <= keys.count }
                 let display = previous.ascii ? keys : romaji.render(romaji.disambiguate(keys, at: offsets), final: true)
                 segments.append(Segment(raw: keys, ascii: previous.ascii, display: display, forced: offsets))
             }
         } else if !raw.isEmpty {
-            raw.removeLast()
-            forced = forced.filter { $0 + 3 <= raw.count }
+            if ascii {
+                raw.removeLast()
+            } else {
+                (raw, forced) = romaji.deletingLast(raw, forced: forced, final: false)
+            }
             resolvedThrough = min(resolvedThrough, raw.count)
             if raw.isEmpty { rejected = false }
         }

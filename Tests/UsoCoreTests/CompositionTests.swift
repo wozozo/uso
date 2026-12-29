@@ -21,6 +21,27 @@ func kana(keys: String, expected: String) throws {
 
 @Test func editing() throws {
     var input = try composition()
+    for (keys, remaining) in [("ka", ""), ("sushi", "す"), ("ky", "k"), ("kya", "き"), ("kwi", "kう"),
+                              ("gakka", "がっ"), ("gakk", "がっ"), ("kank", "かん"), ("kann", "か"),
+                              ("konnichi", "こんに"), ("Kyou", "きょ"), ("APIka", "API")] {
+        input.append(keys)
+        input.backspace()
+        #expect(input.marked == remaining)
+        input.clear()
+    }
+    input.append("kank")
+    input.backspace()
+    input.append("a")
+    #expect(input.marked == "かんあ" && input.typedKeys != nil)
+    input.clear()
+    input.append("konohennika")
+    input.resolve("このへんいか")
+    input.preview("この辺以下", revision: input.revision)
+    input.backspace()
+    #expect(input.marked == "このへんい")
+    input.backspace()
+    #expect(input.marked == "このへん")
+    input.clear()
     input.append("kyouh")
     input.backspace()
     input.convert { _ in ["今日", "京", "今日"] }
@@ -229,6 +250,16 @@ func kana(keys: String, expected: String) throws {
     var input = try composition()
     input.switchMode(ascii: true)
     #expect(input.direct)
+    input.switchMode(ascii: false)
+    input.append("kaka")
+    input.switchMode(ascii: true)
+    input.append("ka")
+    input.backspace()
+    #expect(input.marked == "かかk")
+    input.backspace()
+    input.backspace()
+    #expect(input.marked == "か")
+    input.clear()
     input.switchMode(ascii: false)
     input.append("konnichiha")
     input.switchMode(ascii: true)

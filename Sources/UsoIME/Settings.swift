@@ -50,6 +50,8 @@ private struct SettingsView: View {
                     Toggle("入力中に変換する", isOn: setting(\.live))
                     Stepper("最後の打鍵から \(prefs.delay) ms 待つ", value: setting(\.delay), in: 0...500, step: 5)
                         .disabled(!prefs.live)
+                    Toggle("Nagamochiで文脈に合う候補を2番目に表示", isOn: setting(\.contextSuggestions))
+                        .disabled(!prefs.live)
                 }
                 Section("変換ショートカット") {
                     Toggle("Control + セミコロン / F8 で半角カタカナに変換", isOn: $halfKatakana)

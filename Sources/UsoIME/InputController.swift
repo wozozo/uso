@@ -6,11 +6,13 @@ import Carbon.HIToolbox
 final class InputController: IMKInputController, @unchecked Sendable {
     // IMK callbacks and preview delivery both run on the main thread.
     private var pending: Task<Void, Never>?
+    private var contextCandidate: String?
     #if EVALUATION
     private var refinedRevision: UInt64?
     var previewTask: Task<Void, Never>? { pending }
     var focusLength: Int { state.clauseRange?.length ?? 0 }
     var choices: [String] { state.candidates }
+    var evaluationReading: String { state.reading }
     var correctionShown: Bool { state.corrected }
     #endif
     private weak var activeClient: AnyObject?
@@ -79,7 +81,8 @@ final class InputController: IMKInputController, @unchecked Sendable {
         guard normal != nil || learned != nil || !readings.isEmpty else { return }
         let settings = prefs
         let context = self.context
-        let deadline = ContinuousClock.now + .milliseconds(settings.delay)
+        let start = ContinuousClock.now
+        let deadline = start + .milliseconds(settings.delay)
         pending = Task { @MainActor [weak self] in
             // Overlap the last part of the debounce with inference, never display early.
             let lead = min(12, settings.delay / 3)
@@ -120,6 +123,19 @@ final class InputController: IMKInputController, @unchecked Sendable {
             self.update(client)
             #if EVALUATION
             trace.times["live.update"] = now() - updateStart
+            #endif
+            if settings.contextSuggestions, normal == reading, Nagamochi.supports(reading),
+               !text.contains(where: \.isASCII), !corrected, resolved == nil,
+               self.state.defaultReading == nil, settings.fixed[reading] == nil, self.state.prefix.isEmpty {
+                try? await Task.sleep(until: start + .milliseconds(300), tolerance: .zero)
+                guard !Task.isCancelled, self.state.revision == revision, !IsSecureEventInputEnabled(),
+                      self.activeClient === (client as AnyObject) else { return }
+                let suggestion = await Nagamochi.suggest(reading, context: context)
+                guard !Task.isCancelled, self.state.revision == revision, !IsSecureEventInputEnabled(),
+                      self.activeClient === (client as AnyObject) else { return }
+                self.contextCandidate = suggestion
+            }
+            #if EVALUATION
             guard let medium, resolved == nil, self.state.defaultReading == nil, !corrected,
                   let normal, normal == reading, normal.count >= 8,
                   self.state.prefix.isEmpty, !normal.contains(where: \.isASCII) else { return }
@@ -198,6 +214,7 @@ final class InputController: IMKInputController, @unchecked Sendable {
     private var nativeEdit: Mitsume.Edit?
     private var state = Composition(romaji: romaji) {
         didSet {
+            if state.revision != oldValue.revision { contextCandidate = nil }
             if state.isEmpty { compositionClient = nil }
             if nativeEdit != nil && state.clauseRange == nil { nativeEdit = nil }
         }
@@ -457,7 +474,10 @@ final class InputController: IMKInputController, @unchecked Sendable {
                 #if EVALUATION
                 trace.times["space.render"] = now()
                 #endif
-                let ranked = prefs.rank(words, for: reading, context: context)
+                var ranked = prefs.rank(words, for: reading, context: context)
+                if typoCandidate == nil, others.isEmpty {
+                    Nagamochi.promote(contextCandidate, in: &ranked)
+                }
                 state.convert(blocked: prefs.blocked[reading] ?? [], typo: typoCandidate, edit: repair?.edit,
                               alternatives: others) { _ in ranked }
             }

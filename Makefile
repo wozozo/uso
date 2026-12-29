@@ -7,6 +7,7 @@ CLI := .build/release/uso
 setup: checkout
 	$(MAKE) native
 	bash scripts/models.sh
+	$(MAKE) nagamochi
 
 .PHONY: checkout native
 checkout:
@@ -48,7 +49,13 @@ DEST := $(HOME)/Library/Input Methods/Uso.app
 test: native
 	swift test -c release
 
-bundle: build
+NAGA := .uso/nagamochi
+
+.PHONY: nagamochi
+nagamochi:
+	bash scripts/nagamochi.sh
+
+bundle: build nagamochi
 	rm -rf .build/Uso.app
 	mkdir -p $(CONTENTS)/MacOS $(CONTENTS)/Resources/nano
 	cp Info.plist $(CONTENTS)/
@@ -56,6 +63,12 @@ bundle: build
 	cp -R Resources/*.lproj $(CONTENTS)/Resources/
 	cp Resources/Uso*.tiff $(CONTENTS)/Resources/
 	cp .build/release/UsoIME $(CONTENTS)/MacOS/
+	mkdir -p $(CONTENTS)/Helpers
+	cp $(NAGA)/UsoNagamochi $(CONTENTS)/Helpers/
+	codesign --force --sign - $(CONTENTS)/Helpers/UsoNagamochi
+	cp $(NAGA)/stage2.gguf $(CONTENTS)/Resources/
+	cp $(NAGA)/LICENSE $(CONTENTS)/Resources/Nagamochi-LICENSE
+	cp $(NAGA)/llama/LICENSE $(CONTENTS)/Resources/llama.cpp-LICENSE
 	cp Resources/terms.tsv $(ENGINE)/crates/mitsume-core/data/{romaji.tsv,single_kanji.tsv,signs.tsv,single_kanji.LICENSE,signs.LICENSE} $(CONTENTS)/Resources/
 	cp $(ENGINE)/LICENSE $(CONTENTS)/Resources/Mitsume-LICENSE
 	cp .uso/models/nano/{config.json,vocab.json,english.dat,lexicon.dict,model.safetensors,LICENSE} $(CONTENTS)/Resources/nano/

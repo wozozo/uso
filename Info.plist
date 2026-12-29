@@ -8,8 +8,8 @@
     <key>CFBundleDisplayName</key><string>Uso</string>
     <key>CFBundleDevelopmentRegion</key><string>ja</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleVersion</key><string>24</string>
-    <key>CFBundleShortVersionString</key><string>0.2.22</string>
+    <key>CFBundleVersion</key><string>25</string>
+    <key>CFBundleShortVersionString</key><string>0.2.23</string>
     <key>NSPrincipalClass</key><string>NSApplication</string>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>LSUIElement</key><true/>
