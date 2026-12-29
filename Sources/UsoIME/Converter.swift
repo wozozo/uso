@@ -1,0 +1,144 @@
+import Foundation
+import UsoCore
+
+// Only the serial queue touches the native runtime. The UI owns the request task.
+final class Converter: @unchecked Sendable {
+    private let queue = DispatchQueue(label: "Uso.Nano", qos: .userInitiated)
+    private let engine: Mitsume?
+    private let lexicon: ExactLexicon?
+    private let kanji: [String: String]
+    private let signs: [String: String]
+    private let terms: [String: String]
+    private let liveTerms: [String: String]
+    private let lock = NSLock()
+    private var request = 0
+    private var nativeWords: [String: String] = [:]
+
+    init(path: String) {
+        let resources = URL(fileURLWithPath: path).deletingLastPathComponent()
+        func table(_ name: String) -> [String: String] {
+            guard let data = try? String(contentsOf: resources.appendingPathComponent(name), encoding: .utf8) else {
+                NSLog("Uso: missing %@", name)
+                return [:]
+            }
+            var result = [String: String]()
+            for line in data.split(separator: "\n") {
+                let pair = line.split(separator: "\t", maxSplits: 1)
+                if pair.count == 2 { result[String(pair[0])] = String(pair[1]) }
+            }
+            return result
+        }
+        kanji = table("single_kanji.tsv")
+        signs = table("signs.tsv")
+        let entries = table("terms.tsv")
+        terms = entries.mapValues { String($0.prefix { $0 != "\t" }) }
+        liveTerms = terms.filter { entries[$0.key]?.hasSuffix("\tlive") == true }
+        engine = try? Mitsume(path: path)
+        lexicon = engine == nil ? try? ExactLexicon(url: URL(fileURLWithPath: path).appendingPathComponent("lexicon.dict")) : nil
+        if engine == nil { NSLog("Uso: Nano unavailable, using dictionary fallback") }
+    }
+
+    func setWords(_ words: [String: String]) {
+        queue.async { [self] in
+            guard nativeWords != words, let engine, engine.setWords(words) >= 0 else { return }
+            nativeWords = words
+        }
+    }
+
+    func begin(_ reading: String, text: String, context: String, keys: String?) -> Mitsume.Edit? {
+        queue.sync { engine?.begin(reading, text: text, context: context, keys: keys) }
+    }
+
+    func edit(_ session: Mitsume.Edit, selected: String, action: Composition.ClauseEdit) -> Mitsume.Snapshot? {
+        queue.sync {
+            guard let engine, var result = engine.edit(session, selected: selected, action: action),
+                  let reading = result.focusedReading else { return nil }
+            result.words = combined(reading, words: result.words, exact: engine.lookup(reading), typed: [])
+            return result
+        }
+    }
+
+    // Only promote unambiguous terms at the start of a reading, never arbitrary substrings.
+    private func predictions(_ reading: String, context: String, live: Bool, limit: UInt32) -> [String] {
+        var prefix = ""
+        var remaining = reading
+        if let term = liveTerms[reading] {
+            prefix = term
+        } else if let match = liveTerms.keys.filter({ key in
+            guard reading.hasPrefix(key), let next = reading.dropFirst(key.count).first else { return false }
+            return "はがをにでとのもへ、。".contains(next)
+        }).max(by: { $0.count < $1.count }) {
+            prefix = liveTerms[match] ?? ""
+            remaining = String(reading.dropFirst(match.count))
+        }
+        let split = remaining != reading
+        let left = split ? context + prefix : context
+        let words = (try? engine?.convert(remaining, context: left, live: live, limit: limit)) ?? []
+        if split {
+            let promoted = words.map { prefix + $0 }
+            if live { return promoted }
+            // Space must also offer interpretations without the suggested term.
+            let alternatives = (try? engine?.convert(reading, context: context, limit: limit)) ?? []
+            return promoted.prefix(2) + alternatives + promoted.dropFirst(2)
+        }
+        if prefix.isEmpty { return words }
+        return [prefix] + words.filter { $0 != prefix }
+    }
+
+    func candidates(_ reading: String, context: String = "", keys: String? = nil) -> [String] {
+        queue.sync {
+            let words = predictions(reading, context: context, live: false, limit: 32)
+            let exact = engine?.lookup(reading) ?? lexicon?.lookup(reading) ?? []
+            let typed = keys.flatMap { engine?.typed($0, reading: reading, context: context) } ?? []
+            return combined(reading, words: words, exact: exact, typed: typed)
+        }
+    }
+
+    private func combined(_ reading: String, words: [String], exact: [String], typed: [String]) -> [String] {
+        var result = Array(words.prefix(5))
+        if let term = terms[reading], !result.contains(term) {
+            result.insert(term, at: min(1, result.count))
+        }
+        var symbols = [String]()
+        var searched = Set<String>()
+        for key in [reading] + words + exact where searched.insert(key).inserted {
+            if let matches = signs[key] { symbols += matches.split(separator: " ").map(String.init) }
+        }
+        let characters = (kanji[reading] ?? "").filter { !("ぁ"..."ゖ").contains($0) }.map(String.init)
+        if reading.contains(where: { $0.isASCII }), let english = typed.first, !result.contains(english) {
+            result.insert(english, at: min(1, result.count))
+        }
+        result += typed.prefix(3)
+        result += exact.prefix(8)
+        result += symbols.prefix(6)
+        result += characters.prefix(12)
+        result += words.dropFirst(5)
+        result += typed.dropFirst(3)
+        result += exact.dropFirst(8)
+        result += characters.dropFirst(12)
+        result += symbols.dropFirst(6)
+        var seen = Set<String>()
+        return result.filter { seen.insert($0).inserted }
+    }
+
+    func live(_ reading: String, context: String) async -> [String] {
+        let ticket = lock.withLock {
+            request += 1
+            return request
+        }
+        return await withCheckedContinuation { continuation in
+            queue.async { [self] in
+                guard lock.withLock({ request == ticket }) else {
+                    continuation.resume(returning: [])
+                    return
+                }
+                continuation.resume(returning: predictions(reading, context: context, live: true, limit: 12))
+            }
+        }
+    }
+
+    func reset() {
+        lock.withLock { request += 1 }
+        queue.async { [self] in engine?.resetLive() }
+    }
+}

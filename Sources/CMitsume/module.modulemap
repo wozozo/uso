@@ -1,0 +1,4 @@
+module CMitsume {
+    header "mitsume.h"
+    export *
+}

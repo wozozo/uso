@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleExecutable</key><string>UsoIME</string>
+    <key>CFBundleIdentifier</key><string>com.github.wozozo.inputmethod.Uso</string>
+    <key>CFBundleName</key><string>Uso</string>
+    <key>CFBundleDisplayName</key><string>Uso</string>
+    <key>CFBundleDevelopmentRegion</key><string>ja</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleVersion</key><string>22</string>
+    <key>CFBundleShortVersionString</key><string>0.2.20</string>
+    <key>NSPrincipalClass</key><string>NSApplication</string>
+    <key>LSMinimumSystemVersion</key><string>14.0</string>
+    <key>LSUIElement</key><true/>
+    <key>InputMethodConnectionName</key><string>com.github.wozozo.inputmethod.Uso_Connection</string>
+    <key>InputMethodServerControllerClass</key><string>UsoInputController</string>
+    <key>TISInputSourceID</key><string>com.github.wozozo.inputmethod.Uso</string>
+    <key>TISIntendedLanguage</key><string>ja</string>
+    <key>tsInputMethodCharacterRepertoireKey</key>
+    <array><string>Hira</string><string>Kana</string><string>Latn</string></array>
+    <key>ComponentInputModeDict</key>
+    <dict>
+        <key>tsInputModeListKey</key>
+        <dict>
+            <key>com.github.wozozo.inputmethod.Uso.Japanese</key>
+            <dict>
+                <key>TISInputSourceID</key><string>com.github.wozozo.inputmethod.Uso.Japanese</string>
+                <key>TISIntendedLanguage</key><string>ja</string>
+                <key>tsInputModeScriptKey</key><string>smJapanese</string>
+                <key>tsInputModeMenuIconFileKey</key><string>UsoJapanese.tiff</string>
+                <key>tsInputModeAlternateMenuIconFileKey</key><string>UsoJapanese.tiff</string>
+                <key>tsInputModePaletteIconFileKey</key><string>UsoJapanese.tiff</string>
+                <key>tsInputModeJISKeyboardShortcutKey</key><integer>1</integer>
+                <key>tsInputModeDefaultStateKey</key><true/>
+                <key>tsInputModeIsVisibleKey</key><true/>
+                <key>tsInputModePrimaryInScriptKey</key><true/>
+            </dict>
+            <key>com.github.wozozo.inputmethod.Uso.Roman</key>
+            <dict>
+                <key>TISInputSourceID</key><string>com.github.wozozo.inputmethod.Uso.Roman</string>
+                <key>TISIntendedLanguage</key><string>en</string>
+                <key>tsInputModeScriptKey</key><string>smRoman</string>
+                <key>tsInputModeMenuIconFileKey</key><string>UsoRoman.tiff</string>
+                <key>tsInputModeAlternateMenuIconFileKey</key><string>UsoRoman.tiff</string>
+                <key>tsInputModePaletteIconFileKey</key><string>UsoRoman.tiff</string>
+                <key>tsInputModeJISKeyboardShortcutKey</key><integer>3</integer>
+                <key>tsInputModeDefaultStateKey</key><true/>
+                <key>tsInputModeIsVisibleKey</key><true/>
+                <key>tsInputModePrimaryInScriptKey</key><true/>
+            </dict>
+        </dict>
+        <key>tsVisibleInputModeOrderedArrayKey</key>
+        <array><string>com.github.wozozo.inputmethod.Uso.Japanese</string><string>com.github.wozozo.inputmethod.Uso.Roman</string></array>
+    </dict>
+</dict>
+</plist>
