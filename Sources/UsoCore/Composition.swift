@@ -27,14 +27,15 @@ package struct Romaji: Sendable {
         spellings = reverse
     }
 
-    func render(_ raw: String, final: Bool) -> String {
+    func render(_ raw: String, final: Bool, acronyms: Set<Int> = []) -> String {
         // Keep acronyms such as API intact, but allow an initial capital in Kyou.
         guard raw.utf8.contains(where: { (65...90).contains($0) }) else {
             return renderKana(raw, final: final)
         }
         var start = raw.startIndex
         var result = ""
-        for range in raw.ranges(of: /[A-Z]{2,}/) {
+        for (index, range) in raw.ranges(of: /[A-Z]+/).enumerated() {
+            guard raw[range].count >= 2 || acronyms.contains(index) else { continue }
             result += renderKana(String(raw[start..<range.lowerBound]).lowercased(), final: true)
             result += raw[range]
             start = range.upperBound
@@ -62,13 +63,22 @@ package struct Romaji: Sendable {
 
     // Keep the original spelling wherever possible. The last kana can share
     // keys with its neighbour (kya → きゃ) or depend on lookahead (gakk → がっk).
-    func deletingLast(_ raw: String, forced: Set<Int>, final: Bool) -> (String, Set<Int>) {
-        let target = render(disambiguate(raw, at: forced), final: final).dropLast()
+    func deletingLast(_ raw: String, forced: Set<Int>, final: Bool, acronyms: inout Set<Int>) -> (String, Set<Int>) {
+        let target = render(disambiguate(raw, at: forced), final: final, acronyms: acronyms).dropLast()
+        // Track uppercase runs by ordinal: resolving nn can shift key offsets.
+        // A lone initial stays literal only if it belonged to an acronym.
+        if let last = raw.last, last.isASCII && last.isUppercase {
+            let runs = raw.ranges(of: /[A-Z]+/)
+            if let range = runs.last {
+                if raw[range].count == 2 { acronyms.insert(runs.count - 1) }
+                if raw[range].count == 1 { acronyms.remove(runs.count - 1) }
+            }
+        }
         var keys = raw
         while !keys.isEmpty {
             keys.removeLast()
             let offsets = forced.filter { $0 + 3 <= keys.count }
-            let prefix = render(disambiguate(keys, at: offsets), final: final)
+            let prefix = render(disambiguate(keys, at: offsets), final: final, acronyms: acronyms)
             guard target.hasPrefix(prefix) else {
                 // Each shorter run of doubled consonants ends in the same
                 // pending letter. Skip those retries on key repeat.
@@ -83,7 +93,7 @@ package struct Romaji: Sendable {
             let repaired = keys + suffix.map { spellings[$0] ?? String($0) }.joined()
             // A pending consonant may absorb the new spelling. In that case
             // keep the kana literal, as for text reopened for reconversion.
-            if render(disambiguate(repaired, at: offsets), final: final) == target {
+            if render(disambiguate(repaired, at: offsets), final: final, acronyms: acronyms) == target {
                 return (repaired, offsets)
             }
             return (keys + suffix, offsets)
@@ -148,12 +158,14 @@ package struct Composition: Sendable {
         let ascii: Bool
         let display: String
         let forced: Set<Int>
+        let acronyms: Set<Int>
         var selections: [Selection] = []
     }
     private var segments: [Segment] = []
     private var raw = "" { didSet { evaluated.removeAll() } }
     private var evaluated: [(reading: String, offsets: Set<Int>)] = []
     private var forced = Set<Int>()
+    private var acronyms = Set<Int>()
     private var resolvedThrough = 0
     private var readingKeys: String { romaji.disambiguate(raw, at: forced) }
     private var candidateReadings = [String: String]()
@@ -179,7 +191,7 @@ package struct Composition: Sendable {
     }()
 
     package private(set) var revision: UInt64 = 0
-    private var wholeReading: String { ascii ? raw : romaji.render(readingKeys, final: true) }
+    private var wholeReading: String { ascii ? raw : romaji.render(readingKeys, final: true, acronyms: acronyms) }
     package var reusableReading: String? {
         guard segments.isEmpty, !ascii, !raw.isEmpty, raw.utf16.count <= 256 else { return nil }
         let value = wholeReading
@@ -215,7 +227,7 @@ package struct Composition: Sendable {
             }
         }
         return choices.dropFirst().map { offsets in
-            (romaji.render(romaji.disambiguate(raw, at: offsets), final: true), offsets)
+            (romaji.render(romaji.disambiguate(raw, at: offsets), final: true, acronyms: acronyms), offsets)
         }
     }
 
@@ -228,7 +240,7 @@ package struct Composition: Sendable {
 
     package var defaultReading: String? {
         guard !forced.isEmpty, clauses.isEmpty, !hasManualForm else { return nil }
-        return romaji.render(raw, final: true)
+        return romaji.render(raw, final: true, acronyms: acronyms)
     }
 
     package mutating func resolve(_ chosen: String) {
@@ -246,7 +258,7 @@ package struct Composition: Sendable {
 
     package var liveReading: String? {
         guard !ascii, !hasManualForm, !converting, !raw.isEmpty else { return nil }
-        var text = romaji.render(readingKeys, final: false)
+        var text = romaji.render(readingKeys, final: false, acronyms: acronyms)
         // A pending n becomes ん on commit, so the preceding reading alone is unsafe.
         guard text.last != "n" else { return nil }
         // current(final:) appends the unfinished romaji to the converted prefix.
@@ -275,7 +287,7 @@ package struct Composition: Sendable {
         if let manual { return manual }
         if converting { return candidates[index] }
         if ascii { return raw }
-        let kana = romaji.render(readingKeys, final: final)
+        let kana = romaji.render(readingKeys, final: final, acronyms: acronyms)
         if let live, kana.hasPrefix(live.reading) {
             return live.text + kana.dropFirst(live.reading.count)
         }
@@ -285,9 +297,10 @@ package struct Composition: Sendable {
     package mutating func switchMode(ascii: Bool) {
         guard self.ascii != ascii else { return }
         if !raw.isEmpty {
-            segments.append(Segment(raw: raw, ascii: self.ascii, display: current(final: true), forced: forced, selections: currentSelections))
+            segments.append(Segment(raw: raw, ascii: self.ascii, display: current(final: true), forced: forced, acronyms: acronyms, selections: currentSelections))
             raw = ""
             forced.removeAll()
+            acronyms.removeAll()
             resolvedThrough = 0
             clauses.removeAll()
             candidates = []
@@ -487,17 +500,18 @@ package struct Composition: Sendable {
         revision += 1
         live = nil
         if raw.isEmpty, let previous = segments.popLast() {
+            var capitals = previous.acronyms
             let (keys, offsets) = previous.ascii ? (String(previous.raw.dropLast()), Set<Int>()) :
-                romaji.deletingLast(previous.raw, forced: previous.forced, final: true)
+                romaji.deletingLast(previous.raw, forced: previous.forced, final: true, acronyms: &capitals)
             if !keys.isEmpty {
-                let display = previous.ascii ? keys : romaji.render(romaji.disambiguate(keys, at: offsets), final: true)
-                segments.append(Segment(raw: keys, ascii: previous.ascii, display: display, forced: offsets))
+                let display = previous.ascii ? keys : romaji.render(romaji.disambiguate(keys, at: offsets), final: true, acronyms: capitals)
+                segments.append(Segment(raw: keys, ascii: previous.ascii, display: display, forced: offsets, acronyms: capitals))
             }
         } else if !raw.isEmpty {
             if ascii {
                 raw.removeLast()
             } else {
-                (raw, forced) = romaji.deletingLast(raw, forced: forced, final: false)
+                (raw, forced) = romaji.deletingLast(raw, forced: forced, final: false, acronyms: &acronyms)
             }
             resolvedThrough = min(resolvedThrough, raw.count)
             if raw.isEmpty { rejected = false }
