@@ -46,6 +46,22 @@ pub unsafe extern "C" fn uso_set_words(rt: &mut GgmlRuntime, data: *const c_char
 }
 
 #[no_mangle]
+pub extern "C" fn uso_has_live_prefix(rt: &GgmlRuntime) -> bool {
+    !rt.prefix_window.promoted_reading().is_empty()
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn uso_word_cost(rt: &GgmlRuntime, input: *const c_char) -> i32 {
+    let dict = rt.engine.lexicon().dictionary();
+    CStr::from_ptr(input)
+        .to_str()
+        .ok()
+        .and_then(|reading| dict.lookup(reading))
+        .and_then(|i| dict.mozc(i).next())
+        .map_or(i32::MAX, |(_, cost)| cost)
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn uso_lookup(rt: &GgmlRuntime, input: *const c_char) -> *mut c_char {
     let Ok(reading) = CStr::from_ptr(input).to_str() else {
         return ptr::null_mut();

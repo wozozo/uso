@@ -8,12 +8,13 @@ private func composition() throws -> Composition {
 }
 
 @Test(arguments: ["konnichiha": "こんにちは", "konnnichiha": "こんにちは", "gakkou": "がっこう",
-                  "henkannuindou": "へんかんういんどう", "henkannnuindou": "へんかんぬいんどう",
+                  "ninniku": "にんにく", "henkannuindou": "へんかんういんどう", "henkannnuindou": "へんかんぬいんどう",
                   "henkan'uindou": "へんかんういんどう", "henkannwindou": "へんかんうぃんどう",
                   "shinbun": "しんぶん", "nyuuryoku": "にゅうりょく", "kin'youbi.": "きんようび。"])
 func kana(keys: String, expected: String) throws {
     var input = try composition()
     for key in keys { input.append(String(key)) }
+    if keys.contains("nnn") || keys.contains("'") { #expect(input.alternativeReadings.isEmpty) }
     #expect(input.commit() == expected)
     #expect(input.isEmpty)
 }
@@ -47,7 +48,7 @@ func kana(keys: String, expected: String) throws {
     input.cancel()
     #expect(input.isEmpty)
     input.append("si")
-    input.editClause(.previous) { _ in ["市"] }
+    input.editClause(.previous) { _, _ in ["市"] }
     input.apply(.roman)
     #expect(input.commit() == "si")
 }
@@ -56,13 +57,17 @@ func kana(keys: String, expected: String) throws {
     var input = try composition()
     input.append("kyouhatenki")
     input.convert { _ in ["今日は天気"] }
-    let lookup = { (s: String) in ["きょう": ["今日", "京"], "きょうは": ["今日は"],
+    var context = ""
+    let lookup = { (s: String, left: String) in
+        context = left
+        return ["きょう": ["今日", "京"], "きょうは": ["今日は"],
                                    "てんき": ["天気", "転記"]][s] ?? [s] }
     input.editClause(.shrink, using: lookup)
     #expect(input.reading == "きょう" && input.marked == "今日はてんき")
     input.select(1)
     input.editClause(.next, using: lookup)
     #expect(input.selections.map(\.text) == ["京"])
+    #expect(context == "京")
     #expect(input.marked == "京はてんき" && input.clauseRange == NSRange(location: 1, length: 4))
     input.editClause(.previous, using: lookup)
     input.editClause(.expand, using: lookup)
@@ -86,11 +91,56 @@ func kana(keys: String, expected: String) throws {
 @Test func nano() throws {
     let engine = try Mitsume(path: ".uso/models/nano")
     var input = try composition()
+    for (keys, expected) in ["konohennikuka": "このへんいくか", "konohennikuru": "このへんにくる",
+                             "rennai": "れんあい", "konnichiha": "こんにちは", "ninniku": "にんにく",
+                             "hannou": "はんのう", "sennendesu": "せんえんです", "konohennikuka?": "このへんいくか？"] {
+        input.append(keys)
+        let best = try #require(engine.resolve([input.reading] + input.alternativeReadings, context: ""))
+        #expect(best.reading == expected)
+        input.clear()
+    }
+    input.append("kinnen")
+    input.resolve("きんえん")
+    input.convert(alternatives: [("きんねん", ["近年"])]) { _ in ["禁煙"] }
+    input.select(1)
+    #expect(input.reading == "きんねん" && input.selections.first?.reading == "きんねん")
+    input.select(0)
+    #expect(input.reading == "きんえん")
+    input.clear()
+    input.append("konohennikuka")
+    input.resolve("このへんいくか")
+    input.preview("この辺行くか", revision: input.revision)
+    input.append("?")
+    #expect(input.marked == "この辺行くか？")
+    #expect(input.commit() == "この辺行くか？")
+    input.append("konohennikukaminnadeanna")
+    let long = try #require(engine.resolve([input.reading] + input.alternativeReadings, context: ""))
+    #expect(long.reading == "このへんいくかみんなであんな")
+    input.resolve(long.reading)
+    input.append(String(repeating: "tomodachito", count: 4) + "k")
+    #expect(input.liveReading?.hasPrefix("このへんいくか") == true)
+    input.backspace()
+    #expect(input.reading.hasPrefix("このへんいくか"))
+    input.clear()
+    input.append("konohennika")
+    input.resolve("このへんいか")
+    input.append("ixgi")
+    #expect(input.repair(engine: engine, preference: { _ in 0 })?.reading == "このへんいかいぎ")
+    input.clear()
     for (left, expected) in [("服を", "着る"), ("髪を", "切る")] {
         engine.resetLive()
         #expect(try engine.convert("きる", context: left, live: true).first == expected)
     }
     engine.resetLive()
+    for (keys, expected) in ["denwawokkeru": "でんわをかける", "ashitanokaixgi": "あしたのかいぎ",
+                             "tenkiwosgiraberu": "てんきをしらべる", "syrouiwoyomu": "しょるいをよむ",
+                             "shinkasnen": "しんかんせん", "jidousah": "じどうしゃ",
+                             "tosyokna": "としょかん", "kesgiomuwotukau": "けしごむをつかう"] {
+        input.append(keys)
+        let repair = input.repair(engine: engine, preference: { _ in 0 })
+        #expect(repair?.reading == expected, "\(keys) → \(repair?.reading ?? "nil")")
+        input.clear()
+    }
     let dictionary = try ExactLexicon(url: URL(fileURLWithPath: ".uso/models/nano/lexicon.dict"))
     let matches = dictionary.lookup("こうせい")
     #expect(matches.count == 89 && matches.contains("更正") && matches.contains("鋼製"))
@@ -240,17 +290,21 @@ func kana(keys: String, expected: String) throws {
 }
 
 @Test func typoProtection() throws {
+    let engine = try Mitsume(path: ".uso/models/nano")
+    func repair(_ state: Composition) -> Composition.Repair? {
+        state.repair(engine: engine, preference: { _ in 0 })
+    }
     var input = try composition()
     input.append("hensyuusru")
-    #expect(input.correction == "へんしゅうする")
+    #expect(repair(input)?.reading == "へんしゅうする")
     input.preview("編集する", revision: input.revision, corrected: true)
     #expect(input.marked == "編集する")
     input.cancel()
     #expect(input.marked == "へんしゅうsる")
-    #expect(input.correction == nil)
+    #expect(repair(input)?.reading == nil)
     input.cancel()
     input.append("ohyaou")
-    #expect(input.correction == "おはよう")
+    #expect(repair(input)?.reading == "おはよう")
     for (keys, expected) in ["konnichia": "こんにちは", "dedu": "です",
                              "arigtaougozaimasu": "ありがとうございます", "yorosihku": "よろしく",
                              "onegaisimsau": "おねがいします",
@@ -259,19 +313,21 @@ func kana(keys: String, expected: String) throws {
                              "kudazai": "ください", "arigatougozaimashit": "ありがとうございました"] {
         var other = try composition()
         other.append(keys)
-        if keys == "arigatougozaimashit" { #expect(other.correction(automatic: true) == nil) }
-        else { #expect(other.correction(automatic: true) == expected) }
-        #expect(other.correction == expected, "\(keys) → \(other.correction ?? "nil")")
+        let result = try #require(repair(other), "\(keys)")
+        #expect(result.reading == expected)
+        #expect((result.edit != nil) == (keys == "arigatougozaimashit"))
     }
     for keys in ["arigatouu", "github.com", "abc123", "sugoiii", "suru", "deru", "siru", "mazu", "matsu", "deau", "sueru", "hirune", "konnichiwa",
-                 "arigatougozaimasu", "yorosiku", "konnnichiha", "GitHub", "shimasu", "sugoku", "suruwa"] {
+                 "arigatougozaimasu", "yorosiku", "konnnichiha", "GitHub", "shimasu", "sugoku", "suruwa",
+                 "tottekuru", "hottokeeki", "gakkouniiku", "kittewokau", "matteimasu", "yattane", "shinkansen", "jidousha",
+                 "konohennikuru", "kyouhaiitenki", "tabemasu", "tomodachi", "tosyokan", "koredesu"] {
         var other = try composition()
         other.append(keys)
-        #expect(other.correction == nil, "\(keys) → \(other.correction ?? "nil")")
+        #expect(repair(other) == nil, "\(keys)")
     }
     input.switchMode(ascii: true)
     input.append("hensyuusru")
-    #expect(input.correction == nil)
+    #expect(repair(input)?.reading == nil)
 }
 
 @Test func learning() throws {
@@ -287,6 +343,28 @@ func kana(keys: String, expected: String) throws {
     #expect(prefs.automaticChoice(key) == "編集する")
     prefs.reject(key, "編集する")
     #expect(prefs.automaticChoice(key) == nil)
+    prefs.learn("きる", "着る", typo: false, context: "服を")
+    prefs.learn("きる", "切る", typo: false, context: "髪を")
+    for (context, expected) in ["服を": "着る", "髪を": "切る", "本を": "キル"] {
+        #expect(prefs.rank(["キル"], for: "きる", context: context).first == expected)
+    }
+    #expect(!prefs.learned.keys.contains { $0.contains("服を") })
+    prefs.fixed["きる"] = "斬る"
+    #expect(prefs.rank([], for: "きる", context: "服を") == ["斬る"])
+    prefs.reject("きる", "着る")
+    #expect(prefs.learned.values.map(\.text) == ["切る"])
+    for _ in 1...3 { prefs.learn("かいxぎ", "会議", typo: true, edit: "x→") }
+    #expect(prefs.editBonus("x→") > 0 && prefs.automaticChoice("かいxぎ") == nil)
+    var cleared = prefs
+    cleared.learned["かいxぎ"] = nil
+    #expect(cleared.editBonus("x→") == 0 && cleared.learned.count == 1)
+    cleared.learned.removeAll()
+    #expect(cleared.fixed == prefs.fixed && cleared.blocked == prefs.blocked)
+    prefs.learning = false
+    prefs.learn("きょう", "京", typo: false)
+    #expect(prefs.learned.count == 2 && prefs.editBonus("x→") == 0)
+    prefs.learned.removeAll()
+    prefs.learning = true
     prefs.fixed["きょう"] = "京"
     prefs.blocked["きょう"] = ["教"]
     #expect(prefs.rank(["今日", "教"], for: "きょう") == ["京", "今日"])
@@ -295,6 +373,10 @@ func kana(keys: String, expected: String) throws {
     }
     prefs.learn("しんき", "新規", typo: false)
     #expect(prefs.learned.count == 256 && prefs.learned["しんき"]?.text == "新規")
-    let copy = try PropertyListDecoder().decode(Preferences.self, from: PropertyListEncoder().encode(prefs))
-    #expect(copy.fixed == prefs.fixed)
+    // The old format has neither an edit field nor a context suffix.
+    let data = try PropertyListEncoder().encode(prefs)
+    let copy = try PropertyListDecoder().decode(Preferences.self, from: data)
+    #expect(copy == prefs)
+    #expect(copy.rank([], for: "しんき") == ["新規"])
+    #expect(copy.rank([], for: "しんき", context: "別の") == [])
 }

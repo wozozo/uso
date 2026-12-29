@@ -98,7 +98,9 @@ private struct SettingsView: View {
                     }
                     ForEach(prefs.learned.keys.sorted(), id: \.self) { key in
                         if let choice = prefs.learned[key] {
-                            row("学習 \(choice.count)回", key, choice.text) { change { $0.learned[key] = nil } }
+                            let reading = String(key.prefix { $0 != ":" })
+                            let kind = choice.typo ? "誤打" : key == reading ? "学習" : "文脈"
+                            row("\(kind) \(choice.count)回", reading, choice.text) { change { $0.learned[key] = nil } }
                         }
                     }
                 }

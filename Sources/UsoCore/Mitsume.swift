@@ -20,22 +20,69 @@ package final class Mitsume {
 
     deinit { mitsume_ggml_close(runtime) }
 
+    package var hasLivePrefix: Bool { uso_has_live_prefix(runtime) }
+
     package func resetLive() { mitsume_ggml_reset_live(runtime) }
 
     package func convert(_ reading: String, context: String = "", live: Bool = false, limit: UInt32 = 5) throws -> [String] {
+        try scored(reading, context: context, live: live, limit: limit).words
+    }
+
+    private func scored(_ reading: String, context: String, live: Bool, limit: UInt32) throws -> (words: [String], score: Float) {
         var list = MitsumeGgmlCandidateList()
         let status = live
             ? mitsume_ggml_convert_live(runtime, context, reading, limit, &list)
             : mitsume_ggml_convert(runtime, context, reading, limit, &list)
         guard status == 0 else { throw Failure("Conversion failed (\(status))") }
         defer { mitsume_ggml_candidate_list_free(&list) }
-        return UnsafeBufferPointer(start: list.items, count: list.count).map { String(cString: $0.text) }
+        let items = UnsafeBufferPointer(start: list.items, count: list.count)
+        var words = items.map { String(cString: $0.text) }
+        guard let top = items.first else { return ([], -.infinity) }
+        // Near ties sometimes drop okurigana. Prefer the same stem with a fuller
+        // kana ending only when that ending occurs verbatim in the reading.
+        if words.count > 1, top.score - items[1].score <= 0.5, words[1].count > words[0].count {
+            let ending = String(words[0].reversed().prefix { ("ぁ"..."ゖ").contains($0) }.reversed())
+            let stem = words[0].dropLast(ending.count)
+            if !ending.isEmpty, let last = stem.last, ("一"..."龯").contains(last),
+               words[1].hasPrefix(stem), words[1].hasSuffix(ending),
+               reading.hasSuffix(words[1].dropFirst(stem.count)) {
+                words.swapAt(0, 1)
+            }
+        }
+        return (words, top.score)
+    }
+
+    package struct Result: Sendable {
+        package let reading: String
+        package let words: [String]
+        let score: Float
+    }
+
+    package func rankedReadings(_ readings: [String], context: String, margin: Float = 0) -> [Result] {
+        // Live windows score different suffixes, so compare only full conversions.
+        var results = [Result]()
+        for reading in readings {
+            guard let result = try? scored(reading, context: context, live: false, limit: 32),
+                  !result.words.isEmpty else { continue }
+            let bonus = reading == readings.first ? margin : 0
+            results.append(Result(reading: reading, words: result.words, score: result.score + bonus))
+        }
+        return results.sorted { $0.score > $1.score }
+    }
+
+    package func resolve(_ readings: [String], context: String, margin: Float = 0) -> Result? {
+        rankedReadings(readings, context: context, margin: margin).first
     }
 
     private func decode<T: Decodable>(_ pointer: UnsafeMutablePointer<CChar>?) -> T? {
         guard let pointer else { return nil }
         defer { uso_free_string(pointer) }
         return try? JSONDecoder().decode(T.self, from: Data(bytes: pointer, count: strlen(pointer)))
+    }
+
+    package func wordCost(_ reading: String) -> Int? {
+        let cost = uso_word_cost(runtime, reading)
+        return cost == Int32.max ? nil : Int(cost)
     }
 
     package func lookup(_ reading: String) -> [String] {

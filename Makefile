@@ -72,3 +72,11 @@ install: bundle
 	if [ -e "$$dest" ]; then mv "$$dest" "$$stage/old"; fi; \
 	mv "$$stage/Uso.app" "$$dest" || { mv "$$stage/old" "$$dest"; exit 1; }; \
 	trap - EXIT; rm -rf "$$stage"
+
+.PHONY: evaluate
+evaluate: bundle
+	swiftc -O -swift-version 6 -package-name uso -D EVALUATION -I .build/release \
+		-Xcc -fmodule-map-file="$(CURDIR)/Sources/CMitsume/module.modulemap" \
+		Tests/InputEvaluation/main.swift $(filter-out Sources/UsoIME/main.swift,$(wildcard Sources/UsoIME/*.swift)) \
+		.build/release/UsoCore.o $(NATIVE)/target/release/libmitsume_ggml.a -lc++ -framework Accelerate -o .build/input-evaluation
+	.build/input-evaluation $(ARGS)

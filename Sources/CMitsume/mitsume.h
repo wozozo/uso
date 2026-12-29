@@ -29,6 +29,8 @@ void mitsume_ggml_candidate_list_free(MitsumeGgmlCandidateList *);
 typedef struct UsoEdit UsoEdit;
 void uso_free_string(char *);
 int32_t uso_set_words(GgmlRuntime *, const char *);
+bool uso_has_live_prefix(const GgmlRuntime *);
+int32_t uso_word_cost(const GgmlRuntime *, const char *reading);
 char *uso_lookup(const GgmlRuntime *, const char *);
 char *uso_typed(GgmlRuntime *, const char *context, const char *keys, const char *reading);
 UsoEdit *uso_begin(GgmlRuntime *, const char *context, const char *reading, const char *text, const char *keys);

@@ -12,10 +12,16 @@ final class Converter: @unchecked Sendable {
     private let liveTerms: [String: String]
     private let lock = NSLock()
     private var request = 0
+    private var fullResult: (reading: String, context: String, words: [String])?
+    private var resolved: (context: String, results: [Mitsume.Result])?
     private var nativeWords: [String: String] = [:]
 
-    init(path: String) {
-        let resources = URL(fileURLWithPath: path).deletingLastPathComponent()
+    #if EVALUATION
+    var loaded: Bool { engine != nil }
+    #endif
+
+    init(path: String, tables: URL? = nil) {
+        let resources = tables ?? URL(fileURLWithPath: path).deletingLastPathComponent()
         func table(_ name: String) -> [String: String] {
             guard let data = try? String(contentsOf: resources.appendingPathComponent(name), encoding: .utf8) else {
                 NSLog("Uso: missing %@", name)
@@ -42,6 +48,8 @@ final class Converter: @unchecked Sendable {
         queue.async { [self] in
             guard nativeWords != words, let engine, engine.setWords(words) >= 0 else { return }
             nativeWords = words
+            fullResult = nil
+            resolved = nil
         }
     }
 
@@ -59,7 +67,7 @@ final class Converter: @unchecked Sendable {
     }
 
     // Only promote unambiguous terms at the start of a reading, never arbitrary substrings.
-    private func predictions(_ reading: String, context: String, live: Bool, limit: UInt32) -> [String] {
+    private func predictions(_ reading: String, context: String, live: Bool, limit: UInt32, resolved: Bool = false) -> [String] {
         var prefix = ""
         var remaining = reading
         if let term = liveTerms[reading] {
@@ -73,7 +81,19 @@ final class Converter: @unchecked Sendable {
         }
         let split = remaining != reading
         let left = split ? context + prefix : context
-        var words = (try? engine?.convert(remaining, context: left, live: live, limit: limit)) ?? []
+        // If Mitsume has promoted a prefix, the live result only ranks the tail.
+        // Check both sides of conversion to cover promotion and rollback.
+        var words: [String]
+        if !live || resolved, let fullResult, fullResult.reading == remaining, fullResult.context == left {
+            words = Array(fullResult.words.prefix(Int(limit)))
+        } else {
+            let reusable = live && engine?.hasLivePrefix == false
+            words = (try? engine?.convert(remaining, context: left, live: live, limit: reusable ? 32 : limit)) ?? []
+            if live {
+                fullResult = reusable && engine?.hasLivePrefix == false && !words.isEmpty ? (remaining, left, words) : nil
+                words = Array(words.prefix(Int(limit)))
+            }
+        }
         if live, remaining.contains(where: \.isASCII) {
             let literal = remaining.filter(\.isASCII)
             // A kana span may legitimately produce ASCII (e.g. APIをぎっとはぶ → APIをGitHub).
@@ -106,8 +126,63 @@ final class Converter: @unchecked Sendable {
         return [prefix] + words.filter { $0 != prefix }
     }
 
-    func candidates(_ reading: String, context: String = "", keys: String? = nil) -> [String] {
+    private func resolveReading(_ reading: String, alternatives: [String], context: String,
+                                preferences: Preferences) -> String {
+        guard !alternatives.isEmpty, let engine else { return reading }
+        let readings = [reading] + alternatives
+        if resolved?.context != context || Set(resolved?.results.map(\.reading) ?? []) != Set(readings) {
+            #if EVALUATION
+            trace.times["comparisons", default: 0] += 1
+            #endif
+            // Keep a dictionary word on a close call. Phrases still compete on model score.
+            let margin: Float = engine.wordCost(reading) == nil ? 0 : 2
+            resolved = (context, engine.rankedReadings(readings, context: context, margin: margin))
+        }
+        guard let results = resolved?.results, let first = results.first else { return reading }
+        let preferred = readings.first { !preferences.rank([], for: $0, context: context).isEmpty }
+        let best = results.first { $0.reading == preferred } ?? first
+        fullResult = (best.reading, context, best.words)
+        return best.reading
+    }
+
+    func resolve(_ reading: String, alternatives: [String], context: String,
+                 preferences: Preferences) -> (reading: String, others: [(String, [String])]) {
         queue.sync {
+            let chosen = resolveReading(reading, alternatives: alternatives, context: context, preferences: preferences)
+            let others = ([reading] + alternatives).filter { $0 != chosen }.map { other in
+                let words = resolved?.results.first { $0.reading == other }?.words ?? []
+                let exact = engine?.lookup(other) ?? lexicon?.lookup(other) ?? []
+                return (other, preferences.rank(words + exact + [other], for: other, context: context))
+            }
+            return (chosen, others)
+        }
+    }
+
+    func repair(_ state: Composition, context: String, preferences: Preferences) -> Composition.Repair? {
+        queue.sync {
+            guard let engine else { return nil }
+            return state.repair(engine: engine, context: context, preference: preferences.editBonus)
+        }
+    }
+
+    func learnedRepair(_ state: Composition, context: String, preferences: Preferences) async -> String? {
+        await withCheckedContinuation { continuation in
+            queue.async { [self] in
+                let repair = engine.flatMap { state.repair(engine: $0, context: context, preference: preferences.editBonus) }
+                continuation.resume(returning: repair?.edit == nil ? repair?.reading : nil)
+            }
+        }
+    }
+
+    func candidates(_ reading: String, context: String = "", keys: String? = nil) -> [String] {
+        #if EVALUATION
+        let start = now()
+        #endif
+        return queue.sync {
+            #if EVALUATION
+            trace.begin("space", start)
+            defer { trace.end("space") }
+            #endif
             let words = predictions(reading, context: context, live: false, limit: 32)
             let exact = engine?.lookup(reading) ?? lexicon?.lookup(reading) ?? []
             let typed = keys.flatMap { engine?.typed($0, reading: reading, context: context) } ?? []
@@ -142,24 +217,39 @@ final class Converter: @unchecked Sendable {
         return result.filter { seen.insert($0).inserted }
     }
 
-    func live(_ reading: String, context: String) async -> [String] {
+    func live(_ reading: String, context: String, alternatives: [String] = [], preferences: Preferences = Preferences()) async -> (reading: String, words: [String]) {
         let ticket = lock.withLock {
             request += 1
             return request
         }
+        #if EVALUATION
+        let start = now()
+        #endif
         return await withCheckedContinuation { continuation in
             queue.async { [self] in
                 guard lock.withLock({ request == ticket }) else {
-                    continuation.resume(returning: [])
+                    continuation.resume(returning: (reading, []))
                     return
                 }
-                continuation.resume(returning: predictions(reading, context: context, live: true, limit: 12))
+                #if EVALUATION
+                trace.begin("live", start)
+                #endif
+                let chosen = resolveReading(reading, alternatives: alternatives, context: context, preferences: preferences)
+                let result = predictions(chosen, context: context, live: true, limit: 12, resolved: !alternatives.isEmpty)
+                #if EVALUATION
+                trace.end("live")
+                #endif
+                continuation.resume(returning: (chosen, result))
             }
         }
     }
 
     func reset() {
         lock.withLock { request += 1 }
-        queue.async { [self] in engine?.resetLive() }
+        queue.async { [self] in
+            engine?.resetLive()
+            fullResult = nil
+            resolved = nil
+        }
     }
 }

@@ -6,7 +6,17 @@ import Carbon.HIToolbox
 final class InputController: IMKInputController, @unchecked Sendable {
     // IMK callbacks and preview delivery both run on the main thread.
     private var pending: Task<Void, Never>?
+    #if EVALUATION
+    private var refinedRevision: UInt64?
+    var previewTask: Task<Void, Never>? { pending }
+    var focusLength: Int { state.clauseRange?.length ?? 0 }
+    var choices: [String] { state.candidates }
+    var correctionShown: Bool { state.corrected }
+    #endif
     private weak var activeClient: AnyObject?
+    // Keep the original proxy alive only while it owns marked text.
+    private var compositionClient: IMKTextInput?
+    private let detached = NSHashTable<AnyObject>(options: [.weakMemory, .objectPointerPersonality])
 
     private var prefs = Preferences.load()
     private var original: NSAttributedString?
@@ -26,6 +36,11 @@ final class InputController: IMKInputController, @unchecked Sendable {
     // The client may already represent a password field. Never replace its marked range.
     private func discardIfSecure() -> Bool {
         guard IsSecureEventInputEnabled() else { return false }
+        discardComposition()
+        return true
+    }
+
+    private func discardComposition() {
         lastCommit = nil
         leftContext = ""
         committedCaret = nil
@@ -38,7 +53,16 @@ final class InputController: IMKInputController, @unchecked Sendable {
             MainActor.assumeIsolated { candidatePanel.hide(for: self) }
             converter.reset()
         }
-        return true
+    }
+
+    private func attach(_ client: IMKTextInput) {
+        guard activeClient !== (client as AnyObject) else { return }
+        // Some clients change without a preceding deactivateServer callback.
+        if !state.isEmpty, let prior = activeClient as? IMKTextInput { commitComposition(prior) }
+        if let activeClient { detached.add(activeClient) }
+        detached.remove(client as AnyObject)
+        discardComposition()
+        activeClient = client as AnyObject
     }
 
     private func schedulePreview() {
@@ -47,31 +71,70 @@ final class InputController: IMKInputController, @unchecked Sendable {
         let revision = state.revision
         let reading = state.reading
         let normal = state.liveReading
-        let learned = prefs.automaticChoice(reading)
-        let correction = learned == nil ? nil : state.correction(automatic: true)
-        guard normal != nil || correction != nil else { return }
+        // The model sees the completed prefix. Restore pending keys before
+        // matching its decision against the composition's full readings.
+        let suffix = normal.map { String(reading.dropFirst($0.count)) } ?? ""
+        let readings = state.alternativeReadings.map { String($0.dropLast(suffix.count)) }
+        let learned = prefs.automaticChoice(reading, context: self.context)
+        guard normal != nil || learned != nil || !readings.isEmpty else { return }
         let settings = prefs
         let context = self.context
+        let deadline = ContinuousClock.now + .milliseconds(settings.delay)
         pending = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(settings.delay))
-            guard !Task.isCancelled else { return }
+            // Overlap the last part of the debounce with inference, never display early.
+            let lead = min(12, settings.delay / 3)
+            try? await Task.sleep(until: deadline - .milliseconds(lead), tolerance: .zero)
+            guard !Task.isCancelled, !IsSecureEventInputEnabled() else { return }
+            // A trailing n must stay literal until commit. Warm only the Space
+            // comparison, without applying a reading or changing marked text.
+            if normal == nil, learned == nil {
+                _ = await converter.live(reading, context: context, alternatives: readings, preferences: settings)
+                return
+            }
             var text: String?
-            if let correction, let learned {
+            var resolved: String?
+            if let learned, let self, self.state.revision == revision,
+               let correction = await converter.learnedRepair(self.state, context: context, preferences: settings),
+               !Task.isCancelled {
                 let results = await converter.live(correction, context: context)
                 guard !Task.isCancelled else { return }
-                if settings.rank(results, for: correction).first == learned {
+                if settings.rank(results.words, for: correction, context: context).first == learned {
                     text = learned
                 }
             }
+            guard !Task.isCancelled else { return }
             let corrected = text != nil
             if !corrected, let normal {
-                let result = await converter.live(normal, context: context)
-                text = settings.rank(result, for: normal).first ?? normal
+                let result = await converter.live(normal, context: context, alternatives: readings, preferences: settings)
+                if !readings.isEmpty { resolved = result.reading + suffix }
+                text = settings.rank(result.words, for: result.reading, context: context).first ?? result.reading
             }
+            try? await Task.sleep(until: deadline, tolerance: .zero)
             guard !Task.isCancelled, let text, let self, self.state.revision == revision,
                   !IsSecureEventInputEnabled(), let client = self.activeClient as? IMKTextInput else { return }
+            #if EVALUATION
+            let updateStart = now()
+            #endif
+            if let resolved { self.state.resolve(resolved) }
             self.state.preview(text, revision: revision, corrected: corrected)
             self.update(client)
+            #if EVALUATION
+            trace.times["live.update"] = now() - updateStart
+            guard let medium, resolved == nil, self.state.defaultReading == nil, !corrected,
+                  let normal, normal == reading, normal.count >= 8,
+                  self.state.prefix.isEmpty, !normal.contains(where: \.isASCII) else { return }
+            medium.reset()
+            let alternatives = await medium.live(normal, context: context)
+            beforeRefinement?()
+            guard !Task.isCancelled, self.state.revision == revision, !IsSecureEventInputEnabled(),
+                  self.activeClient === (client as AnyObject),
+                  let refined = settings.rank(alternatives.words, for: normal, context: context).first else { return }
+            self.refinedRevision = revision
+            if refined != text {
+                self.state.preview(refined, revision: revision)
+                self.update(client)
+            }
+            #endif
         }
     }
 
@@ -82,7 +145,7 @@ final class InputController: IMKInputController, @unchecked Sendable {
         prefs = Preferences.load()
         guard prefs.learning else { return }
         for choice in choices {
-            prefs.learn(choice.reading, choice.text, typo: choice.typo)
+            prefs.learn(choice.reading, choice.text, typo: choice.typo, context: leftContext + choice.context, edit: choice.edit)
         }
         prefs.save()
     }
@@ -122,7 +185,9 @@ final class InputController: IMKInputController, @unchecked Sendable {
     }
 
     private func switchMode(ascii: Bool, client: IMKTextInput?) {
-        guard !discardIfSecure(), state.ascii != ascii else { return }
+        guard !discardIfSecure() else { return }
+        if let client { attach(client) }
+        guard state.ascii != ascii else { return }
         pending?.cancel()
         converter.reset()
         state.switchMode(ascii: ascii)
@@ -132,7 +197,10 @@ final class InputController: IMKInputController, @unchecked Sendable {
 
     private var nativeEdit: Mitsume.Edit?
     private var state = Composition(romaji: romaji) {
-        didSet { if nativeEdit != nil && state.clauseRange == nil { nativeEdit = nil } }
+        didSet {
+            if state.isEmpty { compositionClient = nil }
+            if nativeEdit != nil && state.clauseRange == nil { nativeEdit = nil }
+        }
     }
     private let replacement = NSRange(location: NSNotFound, length: 0)
 
@@ -189,10 +257,22 @@ final class InputController: IMKInputController, @unchecked Sendable {
             reading = Composition.reading(for: source.string)
         }
         guard !reading.isEmpty, reading.utf16.count <= 128 else { return false }
-        let words = prefs.rank(converter.candidates(reading), for: reading)
-        guard NSEqualRanges(client.selectedRange(), selection),
+        // Context is optional. Missing text in the middle of a document is not
+        // sentence-initial evidence, so skip both history lookup and learning.
+        var left = ""
+        if prefs.learning && range.location > 0 {
+            let length = min(4, range.location)
+            let preceding = NSRange(location: range.location - length, length: length)
+            if let text = client.attributedSubstring(from: preceding), text.length == length {
+                left = text.string
+            } else {
+                prefs.learning = false
+            }
+        }
+        let words = prefs.rank(converter.candidates(reading, context: left), for: reading, context: left)
+        guard !discardIfSecure(), NSEqualRanges(client.selectedRange(), selection),
               client.attributedSubstring(from: range)?.string == source.string else { return false }
-        leftContext = ""
+        leftContext = left
         committedCaret = nil
         original = source
         state.append(reading)
@@ -204,16 +284,15 @@ final class InputController: IMKInputController, @unchecked Sendable {
 
     override func handle(_ event: NSEvent!, client sender: Any!) -> Bool {
         guard let event, event.type == .keyDown, let client = sender as? IMKTextInput else { return false }
-        if activeClient !== (sender as AnyObject) { committedCaret = nil }
-        activeClient = sender as AnyObject
         if discardIfSecure() { return false }
+        attach(client)
         if state.isEmpty {
             prefs = Preferences.load()
             converter.setWords(prefs.fixed.filter { prefs.blocked[$0.key]?.contains($0.value) != true })
         }
         if state.corrected && (event.keyCode == 53 || (event.keyCode == 6 &&
             event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .control)) {
-            if let text = prefs.automaticChoice(state.reading), !IsSecureEventInputEnabled() {
+            if let text = prefs.automaticChoice(state.reading, context: context), !IsSecureEventInputEnabled() {
                 prefs.reject(state.reading, text)
                 prefs.save()
             }
@@ -250,9 +329,13 @@ final class InputController: IMKInputController, @unchecked Sendable {
                 nativeEdit = converter.begin(state.reading, text: state.editingText, context: context, keys: state.typedKeys)
             }
             let snapshot = nativeEdit.flatMap { converter.edit($0, selected: state.editingText, action: edit) }
-            if snapshot.map({ state.applyNative($0, preferences: settings) }) != true {
+            if snapshot.map({ state.applyNative($0, preferences: settings, context: leftContext) }) != true {
                 nativeEdit = nil
-                state.editClause(edit, blocked: settings.blocked) { settings.rank(converter.candidates($0), for: $0) }
+                let base = context
+                state.editClause(edit, blocked: settings.blocked) { reading, prefix in
+                    let left = String((base + prefix).suffix(24))
+                    return settings.rank(converter.candidates(reading, context: left), for: reading, context: left)
+                }
             }
             update(client)
             showPanel(client)
@@ -335,19 +418,48 @@ final class InputController: IMKInputController, @unchecked Sendable {
             } else {
                 guard code == 49, !state.reading.isEmpty else { return true }
                 var typoCandidate: String?
+                let alternatives = state.alternativeReadings
+                var others = [(String, [String])]()
+                if !alternatives.isEmpty {
+                    let result = converter.resolve(state.reading, alternatives: alternatives, context: context, preferences: prefs)
+                    state.resolve(result.reading)
+                    others = result.others
+                }
                 let reading = state.reading
-                var words = converter.candidates(reading, context: context, keys: state.typedKeys)
-                if state.clauseRange == nil, prefs.suggestions, let correction = state.correction, prefs.fixed[reading] == nil {
+                if let fallback = state.defaultReading, !others.contains(where: { $0.0 == fallback }) {
+                    let words = converter.candidates(fallback, context: context)
+                    others.append((fallback, prefs.rank(words + [fallback], for: fallback, context: context)))
+                }
+                #if EVALUATION
+                let source = refinedRevision == state.revision ? medium ?? converter : converter
+                #else
+                let source = converter
+                #endif
+                var words = source.candidates(reading, context: context, keys: state.typedKeys)
+                #if EVALUATION
+                let repairStart = now()
+                #endif
+                let suggest = state.clauseRange == nil && !state.hasManualForm &&
+                    prefs.suggestions && prefs.fixed[reading] == nil
+                let repair = suggest ? converter.repair(state, context: context, preferences: prefs) : nil
+                #if EVALUATION
+                trace.times["repair.work"] = now() - repairStart
+                #endif
+                if let correction = repair?.reading {
                     let alternatives = converter.candidates(correction, context: context)
-                    if let suggestion = prefs.rank(alternatives, for: correction).first,
+                    if let suggestion = prefs.rank(alternatives, for: correction, context: context).first,
                        suggestion != reading, suggestion != words.first {
                         typoCandidate = suggestion
                         words.removeAll { $0 == suggestion }
                         words.insert(suggestion, at: min(words.count, 1))
                     }
                 }
-                let ranked = prefs.rank(words, for: reading)
-                state.convert(blocked: prefs.blocked[reading] ?? [], typo: typoCandidate) { _ in ranked }
+                #if EVALUATION
+                trace.times["space.render"] = now()
+                #endif
+                let ranked = prefs.rank(words, for: reading, context: context)
+                state.convert(blocked: prefs.blocked[reading] ?? [], typo: typoCandidate, edit: repair?.edit,
+                              alternatives: others) { _ in ranked }
             }
             guard state.converting else { return true }
             update(client)
@@ -398,6 +510,7 @@ final class InputController: IMKInputController, @unchecked Sendable {
     }
 
     private func update(_ client: IMKTextInput, replacing range: NSRange? = nil) {
+        if !state.isEmpty { compositionClient = client }
         let marked = NSMutableAttributedString(string: state.marked)
         let all = NSRange(location: 0, length: marked.length)
         if let clause = state.clauseRange {
@@ -419,7 +532,10 @@ final class InputController: IMKInputController, @unchecked Sendable {
     }
 
     override func commitComposition(_ sender: Any!) {
-        guard !discardIfSecure(), !state.isEmpty, let target = (sender as? IMKTextInput) ?? client() else { return }
+        guard !discardIfSecure(), !state.isEmpty, let target = compositionClient ?? (activeClient as? IMKTextInput) else { return }
+        // IMK may deliver the callback through a different proxy. Always write
+        // through the marked-text owner, ignoring callbacks from known old fields.
+        if let sender, detached.contains(sender as AnyObject) { return }
         pending?.cancel()
         converter.reset()
         rememberSelection()
@@ -441,14 +557,15 @@ final class InputController: IMKInputController, @unchecked Sendable {
     }
 
     override func deactivateServer(_ sender: Any!) {
-        pending?.cancel()
-        activeClient = nil
+        if let sender, detached.contains(sender as AnyObject) {
+            super.deactivateServer(sender)
+            return
+        }
         pendingMode = nil
         commitComposition(sender)
-        lastCommit = nil
-        committedCaret = nil
-        leftContext = ""
-        kanaTime = nil
+        discardComposition()
+        if let activeClient { detached.add(activeClient) }
+        activeClient = nil
         super.deactivateServer(sender)
     }
 }

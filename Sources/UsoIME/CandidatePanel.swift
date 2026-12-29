@@ -89,10 +89,14 @@ final class CandidatePanel {
         position.alignment = .right
     }
 
+    #if EVALUATION
+    var frame: NSRect { window.frame }
+    func click(_ index: Int) { rows[index].performClick(nil) }
+    #endif
+
     func show(_ words: [String], reading: String, owner: InputController, anchor: NSRect, level: Int) {
         self.owner = owner
         self.words = words
-        rows.forEach { $0.removeFromSuperview() }
         let font = CandidateRow.wordFont
         let screen = NSScreen.screens.first { $0.frame.contains(anchor.origin) } ?? NSScreen.main
         guard let frame = screen?.visibleFrame else { return }
@@ -109,21 +113,24 @@ final class CandidatePanel {
         let y = below >= frame.minY ? below : min(anchor.maxY + 4, frame.maxY - height)
         window.setFrame(NSRect(x: x, y: max(frame.minY, y), width: width, height: height), display: false)
         window.level = .init(rawValue: max(NSWindow.Level.popUpMenu.rawValue, level + 1))
-        rows = words.prefix(Composition.pageSize).enumerated().map { index, word in
-            let row = CandidateRow(title: word, target: self, action: #selector(choose(_:)))
-            row.tag = index
-            row.frame = NSRect(x: 6, y: height - 6 - CGFloat(index + 1) * rowHeight,
-                               width: width - 12, height: rowHeight)
+        while rows.count < min(Composition.pageSize, words.count) {
+            let row = CandidateRow(title: "", target: self, action: #selector(choose(_:)))
             row.isBordered = false
             row.focusRingType = .none
-            row.setAccessibilityLabel(word)
             content.addSubview(row)
-            return row
+            rows.append(row)
+        }
+        for (index, row) in rows.enumerated() {
+            row.tag = -1
+            row.frame = NSRect(x: 6, y: height - 6 - CGFloat(index + 1) * rowHeight,
+                               width: width - 12, height: rowHeight)
         }
         highlight(0)
         // A hidden launch can suppress the first panel even when the IME is handling keys.
+        #if !EVALUATION
         NSApp.unhideWithoutActivation()
         window.orderFrontRegardless()
+        #endif
     }
 
     func highlight(_ index: Int) {
@@ -153,5 +160,10 @@ final class CandidatePanel {
         window.orderOut(nil)
         owner = nil
         words.removeAll()
+        readingLabel.stringValue = ""
+        for row in rows {
+            row.title = ""
+            row.setAccessibilityLabel(nil)
+        }
     }
 }
