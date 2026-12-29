@@ -12,7 +12,6 @@ final class InputController: IMKInputController, @unchecked Sendable {
     var previewTask: Task<Void, Never>? { pending }
     var focusLength: Int { state.clauseRange?.length ?? 0 }
     var choices: [String] { state.candidates }
-    var evaluationReading: String { state.reading }
     var correctionShown: Bool { state.corrected }
     #endif
     private weak var activeClient: AnyObject?
