@@ -42,7 +42,7 @@ private struct SettingsView: View {
 
     var body: some View {
         let trimmed = reading.trimmingCharacters(in: .whitespacesAndNewlines)
-        let kana = trimmed.applyingTransform(.hiraganaToKatakana, reverse: true) ?? trimmed
+        let kana = trimmed.hiragana
         let surface = word.trimmingCharacters(in: .whitespacesAndNewlines)
         TabView {
             Form {

@@ -10,7 +10,8 @@ private func composition() throws -> Composition {
 @Test(arguments: ["konnnichiha": "こんにちは", "gakkou": "がっこう",
                   "ninnniku": "にんにく", "henkannuindou": "へんかんういんどう", "henkannnuindou": "へんかんぬいんどう",
                   "henkan'uindou": "へんかんういんどう", "henkannwindou": "へんかんうぃんどう",
-                  "shinbun": "しんぶん", "nyuuryoku": "にゅうりょく", "kin'youbi.": "きんようび。"])
+                  "shinbun": "しんぶん", "nyuuryoku": "にゅうりょく", "kin'youbi.": "きんようび。", "matcha": "まっちゃ", "wwa": "っわ", "kusawww": "くさwww",
+                  "3.5": "3.5", "1,000": "1,000", "2026-12-30": "2026-12-30", "10/3.": "10/3。", "3-ka": "3ーか"])
 func kana(keys: String, expected: String) throws {
     var input = try composition()
     for key in keys { input.append(String(key)) }
@@ -34,7 +35,7 @@ func moraicN(keys: String, plain: String, nasal: String) throws {
 @Test func editing() throws {
     var input = try composition()
     for (keys, remaining) in [("ka", ""), ("sushi", "す"), ("ky", "k"), ("kya", "き"), ("kwi", "kう"),
-                              ("gakka", "がっ"), ("gakk", "がっ"), ("kank", "かん"), ("kann", "か"),
+                              ("gakka", "がっ"), ("matcha", "まっち"), ("www", "ww"), ("3.5", "3。"), ("gakk", "がっ"), ("kank", "かん"), ("kann", "か"),
                               ("konnnichi", "こんに"), ("Kyou", "きょ"), ("APIka", "API")] {
         input.append(keys)
         input.backspace()
@@ -111,6 +112,7 @@ func moraicN(keys: String, plain: String, nasal: String) throws {
     #expect(input.selections.map(\.text) == ["転記"])
     #expect(input.commit() == "今日は転記")
     #expect(Composition.reading(for: "変換") == "へんかん")
+    #expect(Composition.reading(for: "コーヒーとヴ") == "こーひーとゔ")
     #expect(Composition.wordRange(in: "🍎変換", caret: 3) == NSRange(location: 2, length: 2))
     input.append("kyou")
     input.editClause(.shrink, using: lookup)

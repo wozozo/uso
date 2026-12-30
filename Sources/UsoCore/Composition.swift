@@ -2,6 +2,7 @@ import Foundation
 
 package struct Romaji: Sendable {
     private static let doubledConsonants = "bcdfghjklmpqrstvwxyz"
+    private static let digits = "0123456789"
     private let table: [String: String]
     private let longest: Int
     private let spellings: [Character: String]
@@ -84,8 +85,28 @@ package struct Romaji: Sendable {
     private func renderKana(_ raw: String, final: Bool) -> String {
         var keys = raw[...]
         var text = ""
+        var previous: Character?
         while let first = keys.first {
             let next = keys.dropFirst().first
+            // Decimals, separators and dates: 3.5, 1,000, 2026-12-30, 10/3.
+            if ".,-/".contains(first), let previous, let next, Self.digits.contains(previous), Self.digits.contains(next) {
+                text.append(keys.removeFirst())
+                continue
+            }
+            defer { previous = first }
+            // As in Mozc, ww doubles a consonant only once a kana follows: wwa, but kusawww.
+            if first == "w", next == "w" {
+                let run = keys.prefix { $0 == "w" }.count
+                let doubles = keys.dropFirst(run).first.map { "aiueohy".contains($0) } ?? false
+                text += doubles ? String(repeating: "w", count: run - 2) + "っ" : String(repeating: "w", count: run)
+                keys.removeFirst(doubles ? run - 1 : run)
+                continue
+            }
+            if keys.hasPrefix("tch") {
+                text += "っ"
+                keys.removeFirst()
+                continue
+            }
             if first == next && Self.doubledConsonants.contains(first) {
                 text += "っ"
                 keys.removeFirst()
@@ -185,6 +206,19 @@ package struct Composition: Sendable {
         while let last = text.last, last.isASCII && last.isLowercase { text.removeLast() }
         guard text.count >= 2, text.contains(where: { ("ぁ"..."ゖ").contains($0) }) else { return nil }
         return text
+    }
+
+    // The displayed preview covers only an earlier part of the reading.
+    package var staleReading: String? {
+        guard let live, !live.corrected else { return nil }
+        var text = wholeReading
+        while let last = text.last, last.isASCII && last.isLowercase { text.removeLast() }
+        return text == live.reading ? nil : text
+    }
+
+    package mutating func refresh(_ text: String, for reading: String) {
+        guard staleReading == reading else { return }
+        live = (reading, text, false)
     }
 
     package mutating func preview(_ text: String, revision: UInt64, corrected: Bool = false) {

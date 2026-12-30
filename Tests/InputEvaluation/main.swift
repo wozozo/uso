@@ -173,6 +173,22 @@ func summarize(_ data: [String: [Double]]) {
             client.view.string = ""
         }
     }
+    // Enter and Eisu must keep the same text whether or not the last preview arrived.
+    for (shown, rest) in [("omo", "shiroi"), ("wata", "shi"), ("niho", "nn"), ("niho", "n"), ("kyou", "to"), ("omo", "shir")] {
+        var results = [String]()
+        for (wait, eisu) in [(true, false), (false, false), (true, true), (false, true)] {
+            typeKeys(shown)
+            await controller.previewTask?.value
+            typeKeys(rest)
+            if wait { await controller.previewTask?.value }
+            if eisu { key(102) }
+            key(36)
+            if eisu { key(104) }
+            results.append(client.view.string)
+            client.view.string = ""
+        }
+        precondition(Set(results).count == 1, "\(results)")
+    }
     typeKeys("konohennikuka")
     await controller.previewTask?.value
     typeKeys("mo")

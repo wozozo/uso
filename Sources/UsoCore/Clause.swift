@@ -1,5 +1,15 @@
 import Foundation
 
+extension String {
+    // Foundation's transform turns ー into a vowel (コーヒー → こおひい).
+    package var hiragana: String {
+        String(String.UnicodeScalarView(unicodeScalars.map { scalar in
+            ("ァ"..."ヶ").contains(scalar) || ("ヽ"..."ヾ").contains(scalar)
+                ? Unicode.Scalar(scalar.value - 0x60)! : scalar
+        }))
+    }
+}
+
 struct Clause {
     var reading: String
     var text: String
@@ -19,7 +29,7 @@ struct Clause {
                 result.append(Clause(reading: gap, text: gap))
             }
             let word = source.substring(with: NSRange(location: range.location, length: range.length))
-            var reading = word.applyingTransform(.hiraganaToKatakana, reverse: true) ?? word
+            var reading = word.hiragana
             if word.range(of: #"\p{Han}"#, options: .regularExpression) != nil,
                let latin = CFStringTokenizerCopyCurrentTokenAttribute(tokenizer, kCFStringTokenizerAttributeLatinTranscription) as? String,
                let kana = latin.applyingTransform(.latinToHiragana, reverse: false), !kana.isEmpty {

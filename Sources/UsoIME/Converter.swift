@@ -118,7 +118,7 @@ final class Converter: @unchecked Sendable {
             if live { return promoted }
             // Space must also offer interpretations without the suggested term.
             let alternatives = (try? engine?.convert(reading, context: context, limit: limit)) ?? []
-            return promoted.prefix(2) + alternatives + promoted.dropFirst(2)
+            return promoted.prefix(1) + alternatives + promoted.dropFirst()
         }
         if prefix.isEmpty { return words }
         return [prefix] + words.filter { $0 != prefix }
@@ -207,6 +207,11 @@ final class Converter: @unchecked Sendable {
                 continuation.resume(returning: result)
             }
         }
+    }
+
+    // Enter or Eisu can arrive before the preview for the last keys.
+    func liveNow(_ reading: String, context: String) -> [String] {
+        queue.sync { predictions(reading, context: context, live: true, limit: 12) }
     }
 
     func reset() {

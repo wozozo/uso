@@ -140,6 +140,13 @@ final class InputController: IMKInputController, @unchecked Sendable {
         }
     }
 
+    // Convert the keys typed since the last preview before fixing the text.
+    private func refreshPreview() {
+        guard let reading = state.staleReading else { return }
+        let words = converter.liveNow(reading, context: context)
+        state.refresh(prefs.rank(words, for: reading, context: context).first ?? reading, for: reading)
+    }
+
     private func rememberSelection() {
         guard prefs.learning, !IsSecureEventInputEnabled() else { return }
         let choices = state.selections
@@ -191,6 +198,7 @@ final class InputController: IMKInputController, @unchecked Sendable {
         if let client { attach(client) }
         guard state.ascii != ascii else { return }
         pending?.cancel()
+        refreshPreview()
         converter.reset()
         state.switchMode(ascii: ascii)
         MainActor.assumeIsolated { candidatePanel.hide(for: self) }
@@ -397,6 +405,7 @@ final class InputController: IMKInputController, @unchecked Sendable {
         switch code {
         case 36, 76:
             guard !state.isEmpty else { return false }
+            refreshPreview()
             commitComposition(client)
             return true
         case 51, 53:
