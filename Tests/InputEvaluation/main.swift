@@ -160,15 +160,6 @@ func summarize(_ data: [String: [Double]]) {
     precondition(client.view.string == "か")
     key(4, "", .control)
     precondition(client.view.string.isEmpty && !client.view.hasMarkedText())
-    // Space while a multi-reading comparison is still in flight must join it.
-    trace.times = [:]
-    typeKeys("kinnennnosennenn")
-    await withCheckedContinuation { ready in trace.onLive = { ready.resume() } }
-    key(49, " ")
-    trace.onLive = nil
-    precondition(trace.times["comparisons"] == 1)
-    key(36)
-    client.view.string = ""
     for preview in [false, true] {
         for (keys, expected) in [("konohennikuka", "この辺行くか"), ("IMEtsukurupuronputo", "IME作るプロンプト")] {
             typeKeys(keys)
@@ -181,21 +172,6 @@ func summarize(_ data: [String: [Double]]) {
             key(36)
             client.view.string = ""
         }
-    }
-    for (keys, original, alternate) in [("kinnenn", "近年", "禁煙"), ("sennen", "千年", "千円"),
-                                        ("kinnen", "近年", "禁煙"), ("kannen", "観念", "肝炎"),
-                                        ("kennin", "兼任", "牽引"), ("tennin", "転任", "店員"),
-                                        ("kenninsuru", "兼任する", "牽引する"), ("zennin", "善人", "全員")] {
-        trace.times = [:]
-        typeKeys(keys)
-        await controller.previewTask?.value
-        if keys == "sennen" { precondition(client.view.string == "せんねn") }
-        key(49, " ")
-        if keys == "sennen" { precondition(trace.times["comparisons"] == 1) }
-        precondition(controller.choices.prefix(8).contains(original) && controller.choices.contains(alternate), keys)
-        controller.chooseCandidate(controller.choices.firstIndex(of: original)!)
-        precondition(client.view.string == original)
-        client.view.string = ""
     }
     typeKeys("konohennikuka")
     await controller.previewTask?.value
@@ -225,12 +201,12 @@ func summarize(_ data: [String: [Double]]) {
     precondition(client.view.string == "今日はw天気がいい")
     key(36)
     client.view.string = ""
-    typeKeys("konnichiha")
+    typeKeys("konnnichiha")
     key(102)
-    typeKeys("konnichiha")
+    typeKeys("konnnichiha")
     key(104)
-    typeKeys("konnichiha")
-    let mixed = "こんにちはkonnichihaこんにちは"
+    typeKeys("konnnichiha")
+    let mixed = "こんにちはkonnnichihaこんにちは"
     precondition(client.view.string == mixed && client.view.markedRange().length == mixed.utf16.count)
     key(36)
     precondition(client.mode.hasSuffix(".Japanese") && !client.view.hasMarkedText() && client.view.string == mixed)
@@ -292,12 +268,12 @@ func summarize(_ data: [String: [Double]]) {
     }
     learning.save()
     client.view.string = ""
-    typeKeys("tennin")
+    typeKeys("tennnin")
     key(49, " ")
     controller.chooseCandidate(controller.choices.firstIndex(of: "転任")!)
     precondition(Preferences.load().learned["てんにん"]?.text == "転任")
     client.view.string = ""
-    typeKeys("tennin")
+    typeKeys("tennnin")
     key(49, " ")
     precondition(controller.choices.first == "転任")
     key(36)
@@ -406,9 +382,7 @@ Task { @MainActor in
     #endif
     var data = [String: [Double]]()
     let paced = CommandLine.arguments.contains("--paced")
-    let cases = paced ? [samples[0], samples[1], samples[2], samples[3],
-                        ("nn", "kinnenn", "近年"), ("nn", "sennen", "千年"),
-                        ("nn", "konohennikuka", "この辺行くか"), ("nn", "kinnennnosennen", "近年の千年")] : samples
+    let cases = paced ? Array(samples[0...3]) : samples
     for round in 0...3 {
         var first = 0, five = 0, fixed = 0, wrong = 0, rewrites = 0, liveHits = 0, extra = 0
         for (kind, keys, expected) in cases {
@@ -444,7 +418,6 @@ Task { @MainActor in
             let shown = now()
             data["space", default: []].append(shown - space)
             if let render = trace.times["space.render"] { data["space.ui", default: []].append(shown - render) }
-            data[kind == "nn" ? "ambiguous" : "ordinary", default: []].append(shown - space)
             data[kind + ".space", default: []].append(shown - space)
             for (name, value) in trace.times where name.hasSuffix(".queue") || name.hasSuffix(".work") {
                 data[name, default: []].append(value)

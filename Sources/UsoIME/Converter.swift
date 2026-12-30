@@ -13,7 +13,6 @@ final class Converter: @unchecked Sendable {
     private let lock = NSLock()
     private var request = 0
     private var fullResult: (reading: String, context: String, words: [String])?
-    private var resolved: (context: String, results: [Mitsume.Result])?
     private var nativeWords: [String: String] = [:]
 
     #if EVALUATION
@@ -49,7 +48,6 @@ final class Converter: @unchecked Sendable {
             guard nativeWords != words, let engine, engine.setWords(words) >= 0 else { return }
             nativeWords = words
             fullResult = nil
-            resolved = nil
         }
     }
 
@@ -67,7 +65,7 @@ final class Converter: @unchecked Sendable {
     }
 
     // Only promote unambiguous terms at the start of a reading, never arbitrary substrings.
-    private func predictions(_ reading: String, context: String, live: Bool, limit: UInt32, resolved: Bool = false) -> [String] {
+    private func predictions(_ reading: String, context: String, live: Bool, limit: UInt32) -> [String] {
         var prefix = ""
         var remaining = reading
         if let term = liveTerms[reading] {
@@ -84,7 +82,7 @@ final class Converter: @unchecked Sendable {
         // If Mitsume has promoted a prefix, the live result only ranks the tail.
         // Check both sides of conversion to cover promotion and rollback.
         var words: [String]
-        if !live || resolved, let fullResult, fullResult.reading == remaining, fullResult.context == left {
+        if !live, let fullResult, fullResult.reading == remaining, fullResult.context == left {
             words = Array(fullResult.words.prefix(Int(limit)))
         } else {
             let reusable = live && engine?.hasLivePrefix == false
@@ -124,38 +122,6 @@ final class Converter: @unchecked Sendable {
         }
         if prefix.isEmpty { return words }
         return [prefix] + words.filter { $0 != prefix }
-    }
-
-    private func resolveReading(_ reading: String, alternatives: [String], context: String,
-                                preferences: Preferences) -> String {
-        guard !alternatives.isEmpty, let engine else { return reading }
-        let readings = [reading] + alternatives
-        if resolved?.context != context || Set(resolved?.results.map(\.reading) ?? []) != Set(readings) {
-            #if EVALUATION
-            trace.times["comparisons", default: 0] += 1
-            #endif
-            // Keep a dictionary word on a close call. Phrases still compete on model score.
-            let margin: Float = engine.wordCost(reading) == nil ? 0 : 2
-            resolved = (context, engine.rankedReadings(readings, context: context, margin: margin))
-        }
-        guard let results = resolved?.results, let first = results.first else { return reading }
-        let preferred = readings.first { !preferences.rank([], for: $0, context: context).isEmpty }
-        let best = results.first { $0.reading == preferred } ?? first
-        fullResult = (best.reading, context, best.words)
-        return best.reading
-    }
-
-    func resolve(_ reading: String, alternatives: [String], context: String,
-                 preferences: Preferences) -> (reading: String, others: [(String, [String])]) {
-        queue.sync {
-            let chosen = resolveReading(reading, alternatives: alternatives, context: context, preferences: preferences)
-            let others = ([reading] + alternatives).filter { $0 != chosen }.map { other in
-                let words = resolved?.results.first { $0.reading == other }?.words ?? []
-                let exact = engine?.lookup(other) ?? lexicon?.lookup(other) ?? []
-                return (other, preferences.rank(words + exact + [other], for: other, context: context))
-            }
-            return (chosen, others)
-        }
     }
 
     func repair(_ state: Composition, context: String, preferences: Preferences) -> Composition.Repair? {
@@ -217,7 +183,7 @@ final class Converter: @unchecked Sendable {
         return result.filter { seen.insert($0).inserted }
     }
 
-    func live(_ reading: String, context: String, alternatives: [String] = [], preferences: Preferences = Preferences()) async -> (reading: String, words: [String]) {
+    func live(_ reading: String, context: String) async -> [String] {
         let ticket = lock.withLock {
             request += 1
             return request
@@ -228,18 +194,17 @@ final class Converter: @unchecked Sendable {
         return await withCheckedContinuation { continuation in
             queue.async { [self] in
                 guard lock.withLock({ request == ticket }) else {
-                    continuation.resume(returning: (reading, []))
+                    continuation.resume(returning: [])
                     return
                 }
                 #if EVALUATION
                 trace.begin("live", start)
                 #endif
-                let chosen = resolveReading(reading, alternatives: alternatives, context: context, preferences: preferences)
-                let result = predictions(chosen, context: context, live: true, limit: 12, resolved: !alternatives.isEmpty)
+                let result = predictions(reading, context: context, live: true, limit: 12)
                 #if EVALUATION
                 trace.end("live")
                 #endif
-                continuation.resume(returning: (chosen, result))
+                continuation.resume(returning: result)
             }
         }
     }
@@ -249,7 +214,6 @@ final class Converter: @unchecked Sendable {
         queue.async { [self] in
             engine?.resetLive()
             fullResult = nil
-            resolved = nil
         }
     }
 }

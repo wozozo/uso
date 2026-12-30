@@ -17,9 +17,8 @@ package struct Romaji: Sendable {
         longest = length
         table = entries
         var reverse = [Character: String]()
-        // Prefer an unambiguous alphabetic spelling for reconstructed kana.
-        // nn can merge with the next vowel, and n' disables typo suggestions.
-        for (keys, kana) in entries where kana.count == 1 && keys != "nn" && keys.allSatisfy(\.isLetter) {
+        // Prefer an alphabetic spelling for reconstructed kana: n' disables typo suggestions.
+        for (keys, kana) in entries where kana.count == 1 && keys.allSatisfy(\.isLetter) {
             let character = kana[kana.startIndex]
             if let old = reverse[character], (old.count, old) <= (keys.count, keys) { continue }
             reverse[character] = keys
@@ -43,29 +42,11 @@ package struct Romaji: Sendable {
         return result + renderKana(String(raw[start...]).lowercased(), final: final)
     }
 
-    // Keep offsets in the original keystrokes. Explicit n' and nnn never branch.
-    func boundaries(_ keys: String) -> [Int] {
-        keys.ranges(of: /n{2,}[aiueo]/).compactMap { range in
-            guard keys[range].count == 3, keys[..<range.lowerBound].last != "x" else { return nil }
-            return keys.distance(from: keys.startIndex, to: range.lowerBound)
-        }
-    }
-
-    func disambiguate(_ raw: String, at offsets: Set<Int>) -> String {
-        guard !offsets.isEmpty else { return raw }
-        var keys = Array(raw)
-        for i in offsets.sorted(by: >) {
-            keys[i + 1] = "'"
-            if keys[i + 2] == "u" { keys.insert("n", at: i + 2) }
-        }
-        return String(keys)
-    }
-
     // Keep the original spelling wherever possible. The last kana can share
     // keys with its neighbour (kya → きゃ) or depend on lookahead (gakk → がっk).
-    func deletingLast(_ raw: String, forced: Set<Int>, final: Bool, acronyms: inout Set<Int>) -> (String, Set<Int>) {
-        let target = render(disambiguate(raw, at: forced), final: final, acronyms: acronyms).dropLast()
-        // Track uppercase runs by ordinal: resolving nn can shift key offsets.
+    func deletingLast(_ raw: String, final: Bool, acronyms: inout Set<Int>) -> String {
+        let target = render(raw, final: final, acronyms: acronyms).dropLast()
+        // Track uppercase runs by ordinal, not by key offset.
         // A lone initial stays literal only if it belonged to an acronym.
         if let last = raw.last, last.isASCII && last.isUppercase {
             let runs = raw.ranges(of: /[A-Z]+/)
@@ -77,8 +58,7 @@ package struct Romaji: Sendable {
         var keys = raw
         while !keys.isEmpty {
             keys.removeLast()
-            let offsets = forced.filter { $0 + 3 <= keys.count }
-            let prefix = render(disambiguate(keys, at: offsets), final: final, acronyms: acronyms)
+            let prefix = render(keys, final: final, acronyms: acronyms)
             guard target.hasPrefix(prefix) else {
                 // Each shorter run of doubled consonants ends in the same
                 // pending letter. Skip those retries on key repeat.
@@ -87,18 +67,18 @@ package struct Romaji: Sendable {
                 }
                 continue
             }
-            if target == prefix { return (keys, offsets) }
+            if target == prefix { return keys }
             // Re-encode only the part that no longer has a complete spelling.
             let suffix = target.dropFirst(prefix.count)
             let repaired = keys + suffix.map { spellings[$0] ?? String($0) }.joined()
             // A pending consonant may absorb the new spelling. In that case
             // keep the kana literal, as for text reopened for reconversion.
-            if render(disambiguate(repaired, at: offsets), final: final, acronyms: acronyms) == target {
-                return (repaired, offsets)
+            if render(repaired, final: final, acronyms: acronyms) == target {
+                return repaired
             }
-            return (keys + suffix, offsets)
+            return keys + suffix
         }
-        return ("", [])
+        return ""
     }
 
     private func renderKana(_ raw: String, final: Bool) -> String {
@@ -108,13 +88,6 @@ package struct Romaji: Sendable {
             let next = keys.dropFirst().first
             if first == next && Self.doubledConsonants.contains(first) {
                 text += "っ"
-                keys.removeFirst()
-                continue
-            }
-            // Keep konnichiha → こんにちは, but let the table consume nn before u
-            // so that nnu → んう and nnnu → んぬ.
-            if keys.hasPrefix("nn"), let third = keys.dropFirst(2).first, "aieoy".contains(third) {
-                text += "ん"
                 keys.removeFirst()
                 continue
             }
@@ -157,19 +130,12 @@ package struct Composition: Sendable {
         let raw: String
         let ascii: Bool
         let display: String
-        let forced: Set<Int>
         let acronyms: Set<Int>
         var selections: [Selection] = []
     }
     private var segments: [Segment] = []
-    private var raw = "" { didSet { evaluated.removeAll() } }
-    private var evaluated: [(reading: String, offsets: Set<Int>)] = []
-    private var forced = Set<Int>()
+    private var raw = ""
     private var acronyms = Set<Int>()
-    private var resolvedThrough = 0
-    private var readingKeys: String { romaji.disambiguate(raw, at: forced) }
-    private var candidateReadings = [String: String]()
-    private var primaryReading = ""
 
     private var clauses: [Clause] = []
     private var focus = 0
@@ -191,7 +157,7 @@ package struct Composition: Sendable {
     }()
 
     package private(set) var revision: UInt64 = 0
-    private var wholeReading: String { ascii ? raw : romaji.render(readingKeys, final: true, acronyms: acronyms) }
+    private var wholeReading: String { ascii ? raw : romaji.render(raw, final: true, acronyms: acronyms) }
     package var reusableReading: String? {
         guard segments.isEmpty, !ascii, !raw.isEmpty, raw.utf16.count <= 256 else { return nil }
         let value = wholeReading
@@ -210,55 +176,9 @@ package struct Composition: Sendable {
         return raw
     }
     private var activeText: String { manual ?? candidates[index] }
-    private var variants: [(reading: String, offsets: Set<Int>)] {
-        guard !ascii, clauses.isEmpty, raw.contains("nn") else { return [] }
-        let boundaries = romaji.boundaries(raw)
-        guard let last = boundaries.last else { return [] }
-        // Reconsider the current syllable while its context grows. When another
-        // boundary appears, carry forward the decisions for the previous prefix.
-        let ended = raw.dropFirst(last + 3).contains { !$0.isLetter }
-        let pending = boundaries.filter { $0 + 3 > resolvedThrough || ($0 == last && !ended) }
-        var choices = [forced]
-        for i in pending {
-            if pending.count <= 2 {
-                choices += choices.map { $0.symmetricDifference([i]) }
-            } else {
-                choices.append(forced.symmetricDifference([i]))
-            }
-        }
-        return choices.dropFirst().map { offsets in
-            (romaji.render(romaji.disambiguate(raw, at: offsets), final: true, acronyms: acronyms), offsets)
-        }
-    }
-
-    package var alternativeReadings: [String] {
-        guard !hasManualForm, raw.contains("nn") else { return [] }
-        if evaluated.isEmpty { return variants.map(\.reading) }
-        let current = wholeReading
-        return evaluated.map(\.reading).filter { $0 != current }
-    }
-
-    package var defaultReading: String? {
-        guard !forced.isEmpty, clauses.isEmpty, !hasManualForm else { return nil }
-        return romaji.render(raw, final: true, acronyms: acronyms)
-    }
-
-    package mutating func resolve(_ chosen: String) {
-        if evaluated.isEmpty { evaluated = [(wholeReading, forced)] + variants }
-        if let choice = evaluated.first(where: { $0.reading == chosen }) {
-            forced = choice.offsets
-        } else if chosen == defaultReading {
-            evaluated.append((chosen, []))
-            forced.removeAll()
-        } else {
-            return
-        }
-        resolvedThrough = raw.count
-    }
-
     package var liveReading: String? {
         guard !ascii, !hasManualForm, !converting, !raw.isEmpty else { return nil }
-        var text = romaji.render(readingKeys, final: false, acronyms: acronyms)
+        var text = romaji.render(raw, final: false, acronyms: acronyms)
         // Keep the existing preview until the next key resolves n.
         guard text.last != "n" else { return nil }
         // current(final:) appends the unfinished romaji to the converted prefix.
@@ -287,14 +207,14 @@ package struct Composition: Sendable {
         if let manual { return manual }
         if converting { return candidates[index] }
         if ascii { return raw }
-        let kana = romaji.render(readingKeys, final: final, acronyms: acronyms)
+        let kana = romaji.render(raw, final: final, acronyms: acronyms)
         if let live, kana.hasPrefix(live.reading) {
             let suffix = kana.dropFirst(live.reading.count)
             // Keep the preview while typing, but don't commit 仁保ん or 仁保んで.
             if final, !live.corrected {
                 if suffix.first == "ん" { return kana }
                 if suffix.last == "ん",
-                   romaji.render(readingKeys, final: false, acronyms: acronyms).last == "n" { return kana }
+                   romaji.render(raw, final: false, acronyms: acronyms).last == "n" { return kana }
             }
             return live.text + suffix
         }
@@ -304,11 +224,9 @@ package struct Composition: Sendable {
     package mutating func switchMode(ascii: Bool) {
         guard self.ascii != ascii else { return }
         if !raw.isEmpty {
-            segments.append(Segment(raw: raw, ascii: self.ascii, display: current(final: true), forced: forced, acronyms: acronyms, selections: currentSelections))
+            segments.append(Segment(raw: raw, ascii: self.ascii, display: current(final: true), acronyms: acronyms, selections: currentSelections))
             raw = ""
-            forced.removeAll()
             acronyms.removeAll()
-            resolvedThrough = 0
             clauses.removeAll()
             candidates = []
             index = 0
@@ -361,8 +279,7 @@ package struct Composition: Sendable {
         }
     }
 
-    package mutating func convert(blocked: Set<String> = [], typo: String? = nil, edit: String? = nil,
-                                  alternatives: [(String, [String])] = [], using lookup: (String) -> [String]) {
+    package mutating func convert(blocked: Set<String> = [], typo: String? = nil, edit: String? = nil, using lookup: (String) -> [String]) {
         guard !ascii, !raw.isEmpty, !converting else { return }
         revision += 1
         live = nil
@@ -372,23 +289,8 @@ package struct Composition: Sendable {
         selected = false
         typoCandidate = typo
         typoEdit = edit
-        primaryReading = reading
-        candidateReadings.removeAll()
-        var words = lookup(reading)
-        if !alternatives.isEmpty {
-            // Put one representative of each reading on the first page. Keep
-            // duplicate surfaces attached to the primary reading.
-            var known = Set(words + [reading, katakana])
-            var first = [String]()
-            for (other, surfaces) in alternatives {
-                let extra = surfaces.filter { known.insert($0).inserted }
-                if let word = extra.first { first.append(word) }
-                for word in extra { candidateReadings[word] = other }
-                words += extra.dropFirst()
-            }
-            words.insert(contentsOf: first, at: min(words.count, typo == nil ? 1 : 2))
-        }
-        var seen = blocked.subtracting(candidateReadings.keys)
+        let words = lookup(reading)
+        var seen = blocked
         for word in words.prefix(5) + [reading, katakana] + words.dropFirst(5)
             where !word.isEmpty && seen.insert(word).inserted {
             candidates.append(word)
@@ -476,7 +378,6 @@ package struct Composition: Sendable {
         revision += 1
         index = (position + candidates.count) % candidates.count
         selected = true
-        if !candidateReadings.isEmpty { resolve(candidateReadings[activeText] ?? primaryReading) }
         if !clauses.isEmpty {
             clauses[focus].text = activeText
             clauses[focus].selected = true
@@ -506,19 +407,18 @@ package struct Composition: Sendable {
         live = nil
         if raw.isEmpty, let previous = segments.popLast() {
             var capitals = previous.acronyms
-            let (keys, offsets) = previous.ascii ? (String(previous.raw.dropLast()), Set<Int>()) :
-                romaji.deletingLast(previous.raw, forced: previous.forced, final: true, acronyms: &capitals)
+            let keys = previous.ascii ? String(previous.raw.dropLast()) :
+                romaji.deletingLast(previous.raw, final: true, acronyms: &capitals)
             if !keys.isEmpty {
-                let display = previous.ascii ? keys : romaji.render(romaji.disambiguate(keys, at: offsets), final: true, acronyms: capitals)
-                segments.append(Segment(raw: keys, ascii: previous.ascii, display: display, forced: offsets, acronyms: capitals))
+                let display = previous.ascii ? keys : romaji.render(keys, final: true, acronyms: capitals)
+                segments.append(Segment(raw: keys, ascii: previous.ascii, display: display, acronyms: capitals))
             }
         } else if !raw.isEmpty {
             if ascii {
                 raw.removeLast()
             } else {
-                (raw, forced) = romaji.deletingLast(raw, forced: forced, final: false, acronyms: &acronyms)
+                raw = romaji.deletingLast(raw, final: false, acronyms: &acronyms)
             }
-            resolvedThrough = min(resolvedThrough, raw.count)
             if raw.isEmpty { rejected = false }
         }
     }
@@ -548,19 +448,18 @@ extension Composition {
     package func repair(engine: Mitsume, context: String = "", preference: (String) -> Int) -> Repair? {
         guard !ascii, !rejected, !hasManualForm, !converting, let raw = typedKeys,
               raw.allSatisfy(\.isLowercase), let last = raw.last, last != raw.dropLast().last,
-              !raw.contains(/([a-z])\1\1/) else { return nil }
+              !raw.contains(/([a-mo-z])\1\1/) else { return nil }
         let original = wholeReading
-        let normalized = readingKeys
         // Both misspellings are also dictionary readings. Keep the exception
         // narrow rather than relaxing protection for all short, valid words.
         for suffix in ["deu", "dedu"] where raw.hasSuffix(suffix) {
-            let prefix = romaji.render(String(normalized.dropLast(suffix.count)), final: true)
+            let prefix = romaji.render(String(raw.dropLast(suffix.count)), final: true)
             if prefix + romaji.render(suffix, final: true) == original, !prefix.contains(where: \.isASCII) {
                 return Repair(reading: prefix + "です", edit: nil)
             }
         }
         guard engine.wordCost(original) == nil else { return nil }
-        let keys = Array(normalized)
+        let keys = Array(raw)
         let marker = original.firstIndex(where: \.isASCII) ?? original.firstIndex(of: "っ")
         let prefix = marker.map { String(original[..<$0]) }
         let position = prefix.flatMap { before in
@@ -579,8 +478,6 @@ extension Composition {
             return value
         }
         func offer(_ range: Range<Int>, _ replacement: String) {
-            // Apostrophes here encode a resolved boundary, not a typed key.
-            guard !keys[range].contains("'"), range.lowerBound == keys.count || keys[range.lowerBound] != "'" else { return }
             var changed = keys
             changed.replaceSubrange(range, with: replacement)
             let reading = romaji.render(String(changed), final: true)

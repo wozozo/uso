@@ -7,23 +7,35 @@ private func composition() throws -> Composition {
     return Composition(romaji: try Romaji(url: url))
 }
 
-@Test(arguments: ["konnichiha": "こんにちは", "konnnichiha": "こんにちは", "gakkou": "がっこう",
-                  "ninniku": "にんにく", "henkannuindou": "へんかんういんどう", "henkannnuindou": "へんかんぬいんどう",
+@Test(arguments: ["konnnichiha": "こんにちは", "gakkou": "がっこう",
+                  "ninnniku": "にんにく", "henkannuindou": "へんかんういんどう", "henkannnuindou": "へんかんぬいんどう",
                   "henkan'uindou": "へんかんういんどう", "henkannwindou": "へんかんうぃんどう",
                   "shinbun": "しんぶん", "nyuuryoku": "にゅうりょく", "kin'youbi.": "きんようび。"])
 func kana(keys: String, expected: String) throws {
     var input = try composition()
     for key in keys { input.append(String(key)) }
-    if keys.contains("nnn") || keys.contains("'") { #expect(input.alternativeReadings.isEmpty) }
     #expect(input.commit() == expected)
     #expect(input.isEmpty)
+}
+
+// nn is always ん. A な-row or にゃ-row kana after it needs a third n.
+@Test(arguments: [("a", "あ", "な"), ("i", "い", "に"), ("u", "う", "ぬ"), ("e", "え", "ね"), ("o", "お", "の"),
+                  ("ya", "や", "にゃ"), ("yu", "ゆ", "にゅ"), ("yo", "よ", "にょ")])
+func moraicN(keys: String, plain: String, nasal: String) throws {
+    for (n, expected) in [("nn", plain), ("nnn", nasal)] {
+        var input = try composition()
+        for key in "ka" + n + keys + "-" { input.append(String(key)) }
+        #expect(input.reading == "かん" + expected + "ー")
+        for _ in expected + "ー" { input.backspace() }
+        #expect(input.marked == "かん")
+    }
 }
 
 @Test func editing() throws {
     var input = try composition()
     for (keys, remaining) in [("ka", ""), ("sushi", "す"), ("ky", "k"), ("kya", "き"), ("kwi", "kう"),
                               ("gakka", "がっ"), ("gakk", "がっ"), ("kank", "かん"), ("kann", "か"),
-                              ("konnichi", "こんに"), ("Kyou", "きょ"), ("APIka", "API")] {
+                              ("konnnichi", "こんに"), ("Kyou", "きょ"), ("APIka", "API")] {
         input.append(keys)
         input.backspace()
         #expect(input.marked == remaining)
@@ -35,7 +47,6 @@ func kana(keys: String, expected: String) throws {
     #expect(input.marked == "かんあ" && input.typedKeys != nil)
     input.clear()
     input.append("konohennika")
-    input.resolve("このへんいか")
     input.preview("この辺以下", revision: input.revision)
     input.backspace()
     #expect(input.marked == "このへんい")
@@ -112,39 +123,12 @@ func kana(keys: String, expected: String) throws {
 @Test func nano() throws {
     let engine = try Mitsume(path: ".uso/models/nano")
     var input = try composition()
-    for (keys, expected) in ["konohennikuka": "このへんいくか", "konohennikuru": "このへんにくる",
-                             "rennai": "れんあい", "konnichiha": "こんにちは", "ninniku": "にんにく",
-                             "hannou": "はんのう", "sennendesu": "せんえんです", "konohennikuka?": "このへんいくか？"] {
-        input.append(keys)
-        let best = try #require(engine.resolve([input.reading] + input.alternativeReadings, context: ""))
-        #expect(best.reading == expected)
-        input.clear()
-    }
-    input.append("kinnen")
-    input.resolve("きんえん")
-    input.convert(alternatives: [("きんねん", ["近年"])]) { _ in ["禁煙"] }
-    input.select(1)
-    #expect(input.reading == "きんねん" && input.selections.first?.reading == "きんねん")
-    input.select(0)
-    #expect(input.reading == "きんえん")
-    input.clear()
     input.append("konohennikuka")
-    input.resolve("このへんいくか")
     input.preview("この辺行くか", revision: input.revision)
     input.append("?")
     #expect(input.marked == "この辺行くか？")
     #expect(input.commit() == "この辺行くか？")
-    input.append("konohennikukaminnadeanna")
-    let long = try #require(engine.resolve([input.reading] + input.alternativeReadings, context: ""))
-    #expect(long.reading == "このへんいくかみんなであんな")
-    input.resolve(long.reading)
-    input.append(String(repeating: "tomodachito", count: 4) + "k")
-    #expect(input.liveReading?.hasPrefix("このへんいくか") == true)
-    input.backspace()
-    #expect(input.reading.hasPrefix("このへんいくか"))
-    input.clear()
     input.append("konohennika")
-    input.resolve("このへんいか")
     input.append("ixgi")
     #expect(input.repair(engine: engine, preference: { _ in 0 })?.reading == "このへんいかいぎ")
     input.clear()
@@ -295,22 +279,22 @@ func kana(keys: String, expected: String) throws {
     #expect(input.marked == "か")
     input.clear()
     input.switchMode(ascii: false)
-    input.append("konnichiha")
+    input.append("konnnichiha")
     input.switchMode(ascii: true)
     input.switchMode(ascii: true)
     #expect(!input.direct)
-    input.append("konnichiha")
+    input.append("konnnichiha")
     input.switchMode(ascii: false)
-    input.append("konnichiha")
+    input.append("konnnichiha")
     input.apply(.halfKatakana)
-    #expect(input.marked == "こんにちはkonnichihaｺﾝﾆﾁﾊ")
+    #expect(input.marked == "こんにちはkonnnichihaｺﾝﾆﾁﾊ")
     input.apply(.fullRoman)
-    #expect(input.marked == "こんにちはkonnichihaｋｏｎｎｉｃｈｉｈａ")
+    #expect(input.marked == "こんにちはkonnnichihaｋｏｎｎｎｉｃｈｉｈａ")
     input.apply(.roman)
-    #expect(input.marked == "こんにちはkonnichihakonnichiha")
+    #expect(input.marked == "こんにちはkonnnichihakonnnichiha")
     input.cancel()
-    #expect(input.marked == "こんにちはkonnichihaこんにちは")
-    #expect(input.commit() == "こんにちはkonnichihaこんにちは")
+    #expect(input.marked == "こんにちはkonnnichihaこんにちは")
+    #expect(input.commit() == "こんにちはkonnnichihaこんにちは")
     input.append("kyou")
     input.convert { _ in ["今日"] }
     input.switchMode(ascii: true)
@@ -383,7 +367,7 @@ func kana(keys: String, expected: String) throws {
     input.cancel()
     input.append("ohyaou")
     #expect(repair(input)?.reading == "おはよう")
-    for (keys, expected) in ["konnichia": "こんにちは", "dedu": "です",
+    for (keys, expected) in ["konnnichia": "こんにちは", "dedu": "です",
                              "arigtaougozaimasu": "ありがとうございます", "yorosihku": "よろしく",
                              "onegaisimsau": "おねがいします",
                              "kakuninsru": "かくにんする", "henaknsuru": "へんかんする",
@@ -395,7 +379,7 @@ func kana(keys: String, expected: String) throws {
         #expect(result.reading == expected)
         #expect((result.edit != nil) == (keys == "arigatougozaimashit"))
     }
-    for keys in ["arigatouu", "github.com", "abc123", "sugoiii", "suru", "deru", "siru", "mazu", "matsu", "deau", "sueru", "hirune", "konnichiwa",
+    for keys in ["arigatouu", "github.com", "abc123", "sugoiii", "suru", "deru", "siru", "mazu", "matsu", "deau", "sueru", "hirune", "konnnichiwa",
                  "arigatougozaimasu", "yorosiku", "konnnichiha", "GitHub", "shimasu", "sugoku", "suruwa",
                  "tottekuru", "hottokeeki", "gakkouniiku", "kittewokau", "matteimasu", "yattane", "shinkansen", "jidousha",
                  "konohennikuru", "kyouhaiitenki", "tabemasu", "tomodachi", "tosyokan", "koredesu"] {

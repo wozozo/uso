@@ -72,12 +72,8 @@ final class InputController: IMKInputController, @unchecked Sendable {
         let revision = state.revision
         let reading = state.reading
         let normal = state.liveReading
-        // The model sees the completed prefix. Restore pending keys before
-        // matching its decision against the composition's full readings.
-        let suffix = normal.map { String(reading.dropFirst($0.count)) } ?? ""
-        let readings = state.alternativeReadings.map { String($0.dropLast(suffix.count)) }
         let learned = prefs.automaticChoice(reading, context: self.context)
-        guard normal != nil || learned != nil || !readings.isEmpty else { return }
+        guard normal != nil || learned != nil else { return }
         let settings = prefs
         let context = self.context
         let start = ContinuousClock.now
@@ -87,29 +83,21 @@ final class InputController: IMKInputController, @unchecked Sendable {
             let lead = min(12, settings.delay / 3)
             try? await Task.sleep(until: deadline - .milliseconds(lead), tolerance: .zero)
             guard !Task.isCancelled, !IsSecureEventInputEnabled() else { return }
-            // A trailing n must stay literal until commit. Warm only the Space
-            // comparison, without applying a reading or changing marked text.
-            if normal == nil, learned == nil {
-                _ = await converter.live(reading, context: context, alternatives: readings, preferences: settings)
-                return
-            }
             var text: String?
-            var resolved: String?
             if let learned, let self, self.state.revision == revision,
                let correction = await converter.learnedRepair(self.state, context: context, preferences: settings),
                !Task.isCancelled {
                 let results = await converter.live(correction, context: context)
                 guard !Task.isCancelled else { return }
-                if settings.rank(results.words, for: correction, context: context).first == learned {
+                if settings.rank(results, for: correction, context: context).first == learned {
                     text = learned
                 }
             }
             guard !Task.isCancelled else { return }
             let corrected = text != nil
             if !corrected, let normal {
-                let result = await converter.live(normal, context: context, alternatives: readings, preferences: settings)
-                if !readings.isEmpty { resolved = result.reading + suffix }
-                text = settings.rank(result.words, for: result.reading, context: context).first ?? result.reading
+                let result = await converter.live(normal, context: context)
+                text = settings.rank(result, for: normal, context: context).first ?? normal
             }
             try? await Task.sleep(until: deadline, tolerance: .zero)
             guard !Task.isCancelled, let text, let self, self.state.revision == revision,
@@ -117,15 +105,14 @@ final class InputController: IMKInputController, @unchecked Sendable {
             #if EVALUATION
             let updateStart = now()
             #endif
-            if let resolved { self.state.resolve(resolved) }
             self.state.preview(text, revision: revision, corrected: corrected)
             self.update(client)
             #if EVALUATION
             trace.times["live.update"] = now() - updateStart
             #endif
             if settings.contextSuggestions, normal == reading, Nagamochi.supports(reading),
-               !text.contains(where: \.isASCII), !corrected, resolved == nil,
-               self.state.defaultReading == nil, settings.fixed[reading] == nil, self.state.prefix.isEmpty {
+               !text.contains(where: \.isASCII), !corrected,
+               settings.fixed[reading] == nil, self.state.prefix.isEmpty {
                 try? await Task.sleep(until: start + .milliseconds(300), tolerance: .zero)
                 guard !Task.isCancelled, self.state.revision == revision, !IsSecureEventInputEnabled(),
                       self.activeClient === (client as AnyObject) else { return }
@@ -135,7 +122,7 @@ final class InputController: IMKInputController, @unchecked Sendable {
                 self.contextCandidate = suggestion
             }
             #if EVALUATION
-            guard let medium, resolved == nil, self.state.defaultReading == nil, !corrected,
+            guard let medium, !corrected,
                   let normal, normal == reading, normal.count >= 8,
                   self.state.prefix.isEmpty, !normal.contains(where: \.isASCII) else { return }
             medium.reset()
@@ -143,7 +130,7 @@ final class InputController: IMKInputController, @unchecked Sendable {
             beforeRefinement?()
             guard !Task.isCancelled, self.state.revision == revision, !IsSecureEventInputEnabled(),
                   self.activeClient === (client as AnyObject),
-                  let refined = settings.rank(alternatives.words, for: normal, context: context).first else { return }
+                  let refined = settings.rank(alternatives, for: normal, context: context).first else { return }
             self.refinedRevision = revision
             if refined != text {
                 self.state.preview(refined, revision: revision)
@@ -434,18 +421,7 @@ final class InputController: IMKInputController, @unchecked Sendable {
             } else {
                 guard code == 49, !state.reading.isEmpty else { return true }
                 var typoCandidate: String?
-                let alternatives = state.alternativeReadings
-                var others = [(String, [String])]()
-                if !alternatives.isEmpty {
-                    let result = converter.resolve(state.reading, alternatives: alternatives, context: context, preferences: prefs)
-                    state.resolve(result.reading)
-                    others = result.others
-                }
                 let reading = state.reading
-                if let fallback = state.defaultReading, !others.contains(where: { $0.0 == fallback }) {
-                    let words = converter.candidates(fallback, context: context)
-                    others.append((fallback, prefs.rank(words + [fallback], for: fallback, context: context)))
-                }
                 #if EVALUATION
                 let source = refinedRevision == state.revision ? medium ?? converter : converter
                 #else
@@ -474,11 +450,10 @@ final class InputController: IMKInputController, @unchecked Sendable {
                 trace.times["space.render"] = now()
                 #endif
                 var ranked = prefs.rank(words, for: reading, context: context)
-                if typoCandidate == nil, others.isEmpty {
+                if typoCandidate == nil {
                     Nagamochi.promote(contextCandidate, in: &ranked)
                 }
-                state.convert(blocked: prefs.blocked[reading] ?? [], typo: typoCandidate, edit: repair?.edit,
-                              alternatives: others) { _ in ranked }
+                state.convert(blocked: prefs.blocked[reading] ?? [], typo: typoCandidate, edit: repair?.edit) { _ in ranked }
             }
             guard state.converting else { return true }
             update(client)
